@@ -7,7 +7,7 @@ Each product has its own folder with everything in it: the files to install, a g
 
 | Device | Type | What it does |
 | --- | --- | --- |
-| [Shape](shape/Shape.bwmodulator) | Modulator | Curve envelope on Bitwig's own curve editor with a Trigger selector (notes from any track, LFO, Trigger, Scan) and four mod knobs: Morph, Fold, Invert, Steps, Delay, Early, Late, Reverse, Phase, Smooth. Needs the mod "Devices: Shape". [Guide](shape/README.md) |
+| [Shape](shape/Shape.bwmodulator) | Modulator | Curve envelope on Bitwig's own curve editor with a Trigger selector (notes from any track, LFO, Trigger, Scan) and four mod knobs with different modes (example. Morph, Fold, Invert, Steps) to manipulate the shape of the curve. Needs the mod "Devices: Shape". [Guide](shape/README.md) |
 
 ## Mods
 
