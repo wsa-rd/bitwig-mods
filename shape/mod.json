@@ -1,0 +1,24 @@
+{
+  "manifest_version": 2,
+  "mod": {
+    "id": "shape",
+    "name": "Devices: Shape",
+    "area": "Devices",
+    "version": "0.1.0",
+    "author": "wsa-rd",
+    "description": "Companion mod for the Shape modulator (install both). Turns the selector on top into the Trigger selector (Note > sources, LFO with Transport Sync, Trigger with a Fire button, Scan) and drives the four mod knobs M1-M4: Morph (drag points and segments to targets in a modulate mode, Esc leaves, Delete removes a target), and the curve effects Fold, Invert, Steps, Delay, Early, Late, Reverse, plus Phase and Smooth. Draws the curve as it sounds and keeps the device in step (curve copies, loop markers, play mode, Per-voice).",
+    "documentation": "readme"
+  },
+  "built_against": {
+    "bitwig_version": "6.1.7",
+    "platform": "windows",
+    "architecture": "x64"
+  },
+  "resources": {
+    "readme": {
+      "kind": "file",
+      "path": "README.md",
+      "media_type": "text/markdown"
+    }
+  }
+}

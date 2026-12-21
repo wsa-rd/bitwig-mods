@@ -1,0 +1,973 @@
+// Shape trigger engine. Drives Bitwig's own curve atom (envelope mode, "the player"):
+//   phase -> curve atom input 0: free-running phase ramp, one cycle per Rate interval (the player's clock);
+//            with LFO Free, LFO Sync and Scan instead the lookup's x -> shape_pos, which reads the lookup
+//            curve atom (a copy of the curve: value at x) there. The player only counts in Notes, so one output
+//            serves both.
+//   trig  -> curve atom input 1: note triggers (gate 1 = start, gate 0 = release)
+//   pos, state -> shape_pos: position since the last start (LFO Free, LFO Sync: the LFO's place in its
+//            cycle, without Phase: the shared copy's pos is the voices' shared_base); state = 1 a note holds the
+//            curve (gate) + 2 a start's leap is still being made (settle) + 4 the lookup plays (LFO Free, LFO
+//            Sync, Scan) + 8 inside the loop markers (LFO Free, LFO Sync)
+// At most 3 audio outputs per Nitro component (Bitwig 6.1 on Windows faults with 4: preflight NITRO014).
+//
+// Trigger (research/PLAN-timing.md sections 2-4, 8):
+// (Names on the panel since 2026-12-13: Note, Free, Transport, Scan; the code keeps the old ones. Later the same
+// day Free and Transport became one "LFO" (TRIGGER 1) with a Transport Sync button beside the selector
+// (transport_sync): LFO + Transport Sync plays as LFO Sync below; a saved TRIGGER 2 still plays LFO Sync.)
+// Phase: the mod slots set to Phase (M<n>_FX 9, research/PLAN-ui.md), their amounts added up (above 1: the
+// fraction); no Phase slot: 0. The PHASE parameter is the Scan knob now (the place on the curve in Scan).
+//   0 Notes: notes start the player (as below). Phase = where the curve starts: the clock leaps forward by Phase
+//     right after the start (a leap in the clock moves the player forward, live check C6).
+//   1 LFO Free (shown "Free"): an LFO that runs on its own, always: the lookup, x running on by itself at the
+//     Rate (one cycle = the loop, Ping-pong: there and back), + Phase, within the loop markers. Notes and the
+//     transport do nothing to it. (Until 2026-12-13 the player, started once: per voice every note made a new
+//     voice whose LFO started over, live 2026-12-13: "they trigger with notes".)
+//   2 LFO Sync (shown "Transport"): the lookup. x from the song position (beat_time / the loop's length in
+//     beats + Phase), within the loop markers (Ping-pong: there and back); transport stopped: x runs on by
+//     itself (like LFO Free).
+//   Per voice (Bitwig's Per-voice on) a voice is a new copy of this engine for each note: so that notes never
+//   restart LFO Free / LFO Sync, one more copy runs once for the whole device (the shared copy, not per voice)
+//   and hands its place in the cycle (its pos output) to every voice (shared_base). A voice joins it where it
+//   is on its first sample in the mode, then runs on by itself on its own Rate (the same Rate: the same place;
+//   a Rate modulated per voice: its own speed from there). LFO Sync playing: the song position, as before.
+//   3 Scan: the lookup at x = the Scan knob (scan_pos, the PHASE parameter; no clock).
+//   4 Trigger (research/PLAN-trigger-button.md, 2026-12-13): the Fire button starts the player; notes do
+//     nothing. Fire is a modulatable on / off parameter (Bitwig's own trigger atom is no parameter, so nothing
+//     can be mapped onto it): its rising edge (a mapped modulator past 50 %; a click without the Shape mod)
+//     starts the curve, and so does any flip of FIRE_TAP (fire_tap: with the mod a click leaves Fire off and
+//     flips FIRE_TAP instead, one undo step, so a click is one press). A flip within 10 ms after a rising edge
+//     of Fire is the same click (Fire's short on of the mod's turn-around): no second start. A start restarts the
+//     curve from its beginning (Phase, Delay as with a note) and plays it once through: Trigger is One-shot only
+//     (user, 2026-12-13: Loop / Hold / Ping-pong make no sense; the mod sets One-shot, the overview shows no
+//     play modes). A press is a short note (start and release in one frame), so the curve plays through in any
+//     play mode even without the mod. A copy's first sample only learns Fire and FIRE_TAP (a saved state, or a
+//     voice copy that begins while Fire is held, is no press).
+// Delay (a mod slot's selector set to Delay, M<n>_FX 5; research/PLAN-curve-effects.md): after each start of the
+// player (a note in Notes) the clock holds still for the Delay time, so the curve
+// waits on its start (the first point, or where Phase starts it) and then plays as drawn: time added before the
+// first point. Delay time = the Delay slots' amounts added up, in curve lengths (100 % = one Rate interval),
+// read while waiting (turning the knob then lengthens or shortens the wait). A start's Phase leap is made during
+// the wait. No Delay slot: the clock as before, bit for bit. The LFOs and Scan have no start: no Delay.
+// The state's loop lookup bit (8, the LFOs: x runs inside the loop markers) gives shape_pos Skew's anchors.
+// The loop markers' places (loop_start, loop_end, curve units) and Ping-pong (pingpong 1) come from parameters
+// the Shape mod keeps in step with the curve (Bitwig's curve data can't reach the engine).
+// Leaps of the clock go in steps of at most a quarter of the curve per sample: the player is only known to
+// follow small forward steps of its clock (C6); a big one-sample leap might be read as a step backward.
+//
+// Inputs: notes = the modulator's "Notes (POLY/MONO)" input (all device notes; per voice: only this
+// voice's notes), notes_b = "All Notes (MONO)" (always all device notes), sc_notes = the note sidechain
+// chooser (the chosen source, or notes_b passed through when no source is chosen).
+//
+// Per-voice: Bitwig's own line at the top of the Inspector (the modulator's is_polyphonic_mode), the one switch,
+//   as in stock Segments (2026-12-20, user: only Per-voice, it includes polyphony and voice stacking; the own
+//   Polyphonic checkbox, whose off state made every voice follow all notes, is gone). On, Bitwig runs one copy of
+//   this engine per voice (EC.ispoly) and each copy follows its own voice's note (the own-note rules below), so
+//   notes run in parallel; with voice stacking every stacked voice is a voice of its own, so each stacked voice
+//   runs its own curve on its own (per-voice modulated) Rate. Off: one copy for all notes (the all-notes rules).
+//   Voices exist only while the device's own notes play, so per voice nothing runs without them: the Shape
+//   mod turns Per-voice off for LFO, Trigger and a chosen note source (live 2026-12-20: the LFO and the Fire
+//   button needed a device note) and back on with Note on Device Notes (PV_RESTORE).
+//
+// All notes (one copy): the chooser's notes trigger; the device's notes (both device inputs) are a fallback
+// until the first chooser note. From the first chooser note on, only the chooser's notes trigger. A note starts
+// the curve (not with Single Trigger while a note is held); the last held note releases it. Held notes count per
+// key: a copy that begins while other notes are held never saw their note-ons, so their note-offs do not
+// release it.
+//
+// Own note (per voice): the chooser is mono, so every voice gets all of its notes. With no
+// source chosen they are notes_b passed through and arrive together with them: then the voice's own notes
+// trigger. A chooser note-on that no device note-on matches within 10 ms comes from a chosen source: from then
+// on the chooser's notes trigger every voice (like the mono takeover), until chooser notes match device notes
+// again (source set back to "Device notes").
+//
+// The chosen source, told (ext_notes, 2026-12-20): the Shape mod sets EXT_NOTES whenever the chooser has a
+// source other than the device's own notes. Then only the chooser's notes trigger, from the first sample of
+// every copy on: the device's own notes never do (live 2026-12-20: "it should be only triggered by the external
+// one"; the guesses above let device notes trigger until the first chooser note, and every new voice copy
+// started guessing again). Set back to Device Notes: the rules above again. Without the mod EXT_NOTES stays off
+// (the guesses only).
+component shape_trigger
+{
+    f32 phase_value = 0.0;
+    f32 last_beats_per_frame = 0.0;
+    i32 track_held = 0;           // held device notes (sum of track_keys)
+    i32 side_held = 0;            // held chooser notes (sum of side_keys)
+    i32 device_port = 0;          // all notes: device input that drives the fallback: 0 none yet, 1 notes, 2 notes_b
+    bool side_active = false;     // the chooser's notes trigger (all notes: from its first note; own note: a source)
+    bool last_ext = false;        // ext_notes as last followed (follow_source)
+    bool start_pending = false;
+    bool release_pending = false;
+    bool release_after_start = false;
+    i32 pending_key = 60;
+    i32 pending_channel = 0;
+    f32 pos_value = 0.0;          // curve position since the last start (unwrapped), for the playhead dot
+    bool started = false;
+    bool gate_open = false;       // a gate-on was sent and no gate-off since (the player holds the curve)
+    i32 open_key = 60;            // that gate-on's key and channel: every gate-off closes it
+    i32 open_channel = 0;
+
+    i32 state_magic = 0;          // recall canary: the arrays below are valid once it holds 7417
+    i32[128] track_keys;          // held device notes per key
+    i32[128] side_keys;           // held chooser notes per key
+
+    // Own note: telling the chooser's passthru from a chosen source.
+    i32 now = 1000000;            // sample count; starts high, so a zeroed time stamp reads as long ago
+    i32[128] all_on_at;           // last device note-on (notes_b) per key
+    i32[128] sc_on_at;            // last chooser note-on per key
+    i32 unmatched_key = -1;       // last chooser note-on that no device note-on has matched (yet)
+    i32 unmatched_at = 0;
+    i32 unmatched_channel = 0;
+    i32 voice_on_at = 0;          // this voice's last own note-on
+    i32 voice_key = 60;
+    i32 voice_channel = 0;
+
+    // Trigger modes
+    i32 last_mode = -1;           // the Trigger mode of the last sample (-1: none yet)
+    f32 jump_left = 0.0;          // leap of the player's clock still to make (curve units)
+    i32 settle_frames = 0;        // samples until a start's leap is made (shape_pos calibrates after it)
+    f32 sync_base = 0.0;          // LFO Free, LFO Sync: position in the cycle without Phase (0..1)
+    bool synced = false;          // per voice: joined the shared copy's LFO (since the mode began)
+    bool waiting = false;         // Delay: the clock holds after a start until `waited` reaches the Delay time
+    f32 waited = 0.0;             // Delay: curve lengths waited since the start
+    bool fire_seen = false;       // Trigger: Fire and FIRE_TAP learned (the first sample presses nothing)
+    bool last_fire = false;
+    bool last_tap = false;
+    i32 since_fire = 1000000;     // samples since Fire's last rising edge
+
+    const i32 DELAY = 5;         // M<n>_FX: the slot is a Delay (CurveEffects.java, build.py MODES)
+    const i32 PHASE = 9;         // M<n>_FX: the slot is the Phase knob
+
+    audio_inport f32 rate;              // speed: one interval = 1 / rate timebase units (Hz: cycles per second)
+    audio_inport f32 beats_per_frame;   // transport tempo
+    audio_inport f32 step_size;         // Rate Steps "Step": the step, in the timebase's unit
+    audio_inport f32 step_min;          // Rate Steps "Step": the range, in the timebase's unit
+    audio_inport f32 step_max;
+    value_inport i32 timebase;          // 0 sec, 1 Hz, 2 Tempo (Rate 1.00 = 1 bar)
+    value_inport bool single;           // Single Trigger: overlapping notes do not restart (one copy only)
+    value_inport i32 rate_steps;        // Rate Steps (Tempo): 0 Off (smooth), 1 Sync ("musical" in the code), 2 Step
+    value_inport i32 rate_steps_free;   // Rate Steps (sec, Hz): 0 Off, 1 Step
+    value_inport bool fam_straight;     // Rate Steps "Sync": the note families on the ladder
+    value_inport bool fam_dotted;
+    value_inport bool fam_triplet;
+    value_inport bool fam_quintuplet;
+    value_inport bool fam_septuplet;
+    value_inport i32 shortest;          // Rate Steps "Sync" range: 0 1/64, 1 1/32, 2 1/16, 3 1/8, 4 1/4
+    value_inport i32 longest;           //   0 1 bar, 1 2 bars, 2 4 bars, 3 8 bars, 4 16 bars
+    audio_inport f64 beat_time;         // song position in beats (transport)
+    audio_inport f32 scan_pos;          // Scan: the place on the curve (0..1, the Scan knob = PHASE)
+    audio_inport f32 loop_start;        // the loop markers' places on the curve (0..1, kept by the mod)
+    audio_inport f32 loop_end;
+    audio_inport f32 pingpong;          // 1: the play mode is Ping-pong (kept by the mod)
+    value_inport i32 trigger_mode;      // Trigger: 0 Notes, 1 LFO Free, 2 LFO Sync, 3 Scan, 4 Trigger
+    value_inport bool playing;          // transport playing
+    audio_inport f32 amt1;              // the mod slots' amounts (M<n>_AMT, the knobs) and what they do
+    audio_inport f32 amt2;              //   (M<n>_FX): the Delay slots' amounts add up to the Delay time
+    audio_inport f32 amt3;
+    audio_inport f32 amt4;
+    audio_inport f32 shared_base;       // per voice: the shared copy's place in the LFO's cycle (its pos output)
+    value_inport i32 fx1;
+    value_inport i32 fx2;
+    value_inport i32 fx3;
+    value_inport i32 fx4;
+    value_inport bool fire;             // Trigger: the Fire button (modulated), starts on its rising edge
+    value_inport bool fire_tap;         // Trigger: FIRE_TAP, flipped by the mod for each click on Fire
+    value_inport bool transport_sync;   // LFO (1): the Transport Sync button: on = LFO Sync (2)
+    value_inport bool ext_notes;        // EXT_NOTES (the mod): the chooser has a source other than Device Notes
+
+    audio_outport f32 phase;              // output 0: the player's clock, or the lookup's x (LFO Sync, Scan)
+    event_outport NoteTriggerEvent trig;  // output 1
+    audio_outport f32 pos;                // output 2: position since the last start (one interval = 1); the
+                                          // LFOs: the place in the cycle without Phase (0..1)
+    audio_outport f32 state;              // output 3: gate 1 + settle 2 + lookup 4 + loop lookup 8
+
+    // Sends are only allowed in process: the handlers record what to send. start / release: notes (Notes
+    // only); send_start / send_release: any trigger.
+    void start(i32 key, i32 channel)
+    {
+        if (trigger_mode == 0)
+        {
+            send_start(key, channel);
+        }
+    }
+
+    void release(i32 key, i32 channel)
+    {
+        if (trigger_mode == 0)
+        {
+            send_release(key, channel);
+        }
+    }
+
+    void send_start(i32 key, i32 channel)
+    {
+        start_pending = true;
+        release_pending = false;      // a restart supersedes an earlier release
+        release_after_start = false;
+        pending_key = key;
+        pending_channel = channel;
+    }
+
+    void send_release(i32 key, i32 channel)
+    {
+        if (start_pending)
+        {
+            release_after_start = true;   // note started and ended in the same frame
+        }
+        else
+        {
+            release_pending = true;
+        }
+        pending_key = key;
+        pending_channel = channel;
+    }
+
+    // ---------------------------------------------------------------- state
+
+    void clear_track()
+    {
+        for (i32 k = 0; k < 128; ++k)
+        {
+            track_keys[k] = 0;
+        }
+        track_held = 0;
+    }
+
+    void clear_side()
+    {
+        for (i32 k = 0; k < 128; ++k)
+        {
+            side_keys[k] = 0;
+        }
+        side_held = 0;
+    }
+
+    void clear_time_stamps()
+    {
+        for (i32 k = 0; k < 128; ++k)
+        {
+            all_on_at[k] = 0;
+            sc_on_at[k] = 0;
+        }
+        now = 1000000;
+        voice_on_at = 0;
+        unmatched_key = -1;
+    }
+
+    // Write before the first read: never trust arrays left from before this instance ran.
+    void ensure_state()
+    {
+        if (state_magic != 7417)
+        {
+            state_magic = 7417;
+            clear_track();
+            clear_side();
+            clear_time_stamps();
+        }
+    }
+
+    // EXT_NOTES changed (or a copy begins with it on): a chosen source takes the trigger at once, so the
+    // device's own notes never trigger while it is chosen; back to Device Notes, the device's notes trigger
+    // again. A curve held by the side giving up the trigger is let go.
+    void follow_source()
+    {
+        if (ext_notes != last_ext)
+        {
+            last_ext = ext_notes;
+            if (ext_notes)
+            {
+                if (!side_active && track_held > 0)
+                {
+                    release(pending_key, pending_channel);
+                }
+                clear_track();
+                side_active = true;
+                unmatched_key = -1;
+            }
+            else
+            {
+                if (side_active && side_held > 0)
+                {
+                    release(pending_key, pending_channel);
+                }
+                clear_side();
+                side_active = false;
+            }
+        }
+    }
+
+    void track_on(i32 key)
+    {
+        if (key >= 0 && key < 128)
+        {
+            track_keys[key] = track_keys[key] + 1;
+            track_held = track_held + 1;
+        }
+    }
+
+    // A note-off counts only for a key whose note-on this instance saw.
+    bool track_off(i32 key)
+    {
+        bool counted = false;
+        if (key >= 0 && key < 128)
+        {
+            if (track_keys[key] > 0)
+            {
+                track_keys[key] = track_keys[key] - 1;
+                track_held = track_held - 1;
+                counted = true;
+            }
+        }
+        return counted;
+    }
+
+    void side_on(i32 key)
+    {
+        if (key >= 0 && key < 128)
+        {
+            side_keys[key] = side_keys[key] + 1;
+            side_held = side_held + 1;
+        }
+    }
+
+    bool side_off(i32 key)
+    {
+        bool counted = false;
+        if (key >= 0 && key < 128)
+        {
+            if (side_keys[key] > 0)
+            {
+                side_keys[key] = side_keys[key] - 1;
+                side_held = side_held - 1;
+                counted = true;
+            }
+        }
+        return counted;
+    }
+
+    // Single Trigger (2026-12-20, like stock Segments): with one copy (Per-voice off), a note pressed while others
+    // are held does not restart the curve. Per voice it does nothing (greyed on the panel): every note has a voice
+    // of its own, and a note into a held voice (legato) restarts it.
+    bool single_trigger()
+    {
+        return single && !EC.ispoly;
+    }
+
+    // Per voice: this copy follows its own voice's note.
+    bool own_note_mode()
+    {
+        return EC.ispoly;
+    }
+
+    // ---------------------------------------------------------------- all notes
+
+    // Fallback path: the device's own note inputs. The first input that delivers a
+    // note-on drives it; the other one is ignored, so the same notes never count twice.
+    void device_note(i32 port, bool note_on, bool note_off, i32 key, i32 channel)
+    {
+        if (device_port == 0 && note_on)
+        {
+            device_port = port;
+        }
+        if (!side_active && port == device_port)
+        {
+            if (note_on)
+            {
+                if (!(single_trigger() && track_held > 0))
+                {
+                    start(key, channel);
+                }
+                track_on(key);
+            }
+            else
+            {
+                if (note_off)
+                {
+                    if (track_off(key) && track_held == 0)
+                    {
+                        release(key, channel);
+                    }
+                }
+            }
+        }
+    }
+
+    void chooser_note(bool note_on, bool note_off, i32 key, i32 channel)
+    {
+        if (!side_active)
+        {
+            // First chooser note: the chooser takes over the trigger.
+            side_active = true;
+            if (track_held > 0)
+            {
+                release(key, channel);
+            }
+            clear_track();
+        }
+        if (note_on)
+        {
+            if (!(single_trigger() && side_held > 0))
+            {
+                start(key, channel);
+            }
+            side_on(key);
+        }
+        else
+        {
+            if (note_off)
+            {
+                if (side_off(key) && side_held == 0)
+                {
+                    release(key, channel);
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- own note
+
+    // A time stamp within the last 10 ms. Zeroed or out-of-range stamps (state not yet written) never are.
+    bool recent(i32 at)
+    {
+        return at > 0 && at <= now && cast(now - at, f32) <= 0.01 * cast(EC.samplerate, f32);
+    }
+
+    // Chooser notes that are the device's own (passthru): the voice's own notes trigger again.
+    void passthru_seen()
+    {
+        unmatched_key = -1;
+        if (side_active)
+        {
+            side_active = false;
+            if (track_held > 0)
+            {
+                if (recent(voice_on_at))
+                {
+                    start(voice_key, voice_channel);
+                }
+            }
+            else
+            {
+                release(voice_key, voice_channel);
+            }
+        }
+    }
+
+    void voice_note(bool note_on, bool note_off, i32 key, i32 channel)
+    {
+        if (note_on)
+        {
+            voice_on_at = now;
+            voice_key = key;
+            voice_channel = channel;
+            if (!side_active && !(single_trigger() && track_held > 0))
+            {
+                start(key, channel);
+            }
+            track_on(key);
+        }
+        else
+        {
+            if (note_off)
+            {
+                if (track_off(key) && track_held == 0 && !side_active)
+                {
+                    release(key, channel);
+                }
+            }
+        }
+    }
+
+    void all_note(bool note_on, i32 key)
+    {
+        if (note_on && key >= 0 && key < 128)
+        {
+            all_on_at[key] = now;
+            if (!ext_notes && recent(sc_on_at[key]))   // a chosen source's note at the same time is no passthru
+            {
+                passthru_seen();
+            }
+        }
+    }
+
+    void voice_chooser_note(bool note_on, bool note_off, i32 key, i32 channel)
+    {
+        if (note_on)
+        {
+            bool passthru = false;
+            if (key >= 0 && key < 128)
+            {
+                sc_on_at[key] = now;
+                passthru = !ext_notes && recent(all_on_at[key]);
+            }
+            if (passthru)
+            {
+                passthru_seen();
+            }
+            else
+            {
+                if (side_active)
+                {
+                    if (!(single_trigger() && side_held > 0))
+                    {
+                        start(key, channel);
+                    }
+                }
+                else
+                {
+                    unmatched_key = key;          // decided in process once 10 ms have passed
+                    unmatched_at = now;
+                    unmatched_channel = channel;
+                }
+            }
+            side_on(key);
+        }
+        else
+        {
+            if (note_off)
+            {
+                if (side_off(key) && side_held == 0 && side_active)
+                {
+                    release(key, channel);
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- inputs
+
+    // ---- Rate Steps (research/PLAN-timing.md section 5; shape/ratesteps.py is the reference model and
+    // writes the matching text under the Rate knob). The knob position t (0..1, 1.00 = 12 o'clock = 0.5) comes
+    // from the plain rate: Rate's log10 domain spans 0.01 .. 100.
+    // Delay time (curve lengths): the Delay slots' amounts (0..1 each) added up (audio inputs are process's:
+    // the amounts come as arguments).
+    f32 delay_time(f32 a1, f32 a2, f32 a3, f32 a4)
+    {
+        f32 total = 0.0;
+        if (fx1 == DELAY) { total = total + fmin(1.0, fmax(0.0, a1)); }
+        if (fx2 == DELAY) { total = total + fmin(1.0, fmax(0.0, a2)); }
+        if (fx3 == DELAY) { total = total + fmin(1.0, fmax(0.0, a3)); }
+        if (fx4 == DELAY) { total = total + fmin(1.0, fmax(0.0, a4)); }
+        return total;
+    }
+
+    // Phase (0..1): the Phase slots' amounts added up; above 1 the fraction (two at 75 % = 50 %).
+    f32 slot_phase(f32 a1, f32 a2, f32 a3, f32 a4)
+    {
+        f32 total = 0.0;
+        if (fx1 == PHASE) { total = total + fmin(1.0, fmax(0.0, a1)); }
+        if (fx2 == PHASE) { total = total + fmin(1.0, fmax(0.0, a2)); }
+        if (fx3 == PHASE) { total = total + fmin(1.0, fmax(0.0, a3)); }
+        if (fx4 == PHASE) { total = total + fmin(1.0, fmax(0.0, a4)); }
+        if (total > 1.0)
+        {
+            total = total - floor(total);
+        }
+        return total;
+    }
+
+    f32 knob_position(f32 plain_rate)
+    {
+        f32 t = (log(fmax(0.0001, plain_rate)) * 0.43429448 + 2.0) * 0.25;
+        return fmin(1.0, fmax(0.0, t));
+    }
+
+    i32 family_count()
+    {
+        i32 count = 0;
+        if (fam_straight) { count = count + 1; }
+        if (fam_septuplet) { count = count + 1; }
+        if (fam_triplet) { count = count + 1; }
+        if (fam_dotted) { count = count + 1; }
+        if (fam_quintuplet) { count = count + 1; }
+        return count;
+    }
+
+    // Every family puts one length in each octave [2^o, 2^(o+1)) beats: straight 1, septuplet 8/7, triplet 4/3,
+    // dotted 3/2, quintuplet 8/5 (x 2^o). n = 0 is the lowest switched-on family of an octave.
+    f32 family_up(i32 n)
+    {
+        i32 left = n;
+        if (fam_straight) { if (left == 0) { return 1.0; } left = left - 1; }
+        if (fam_septuplet) { if (left == 0) { return 8.0 / 7.0; } left = left - 1; }
+        if (fam_triplet) { if (left == 0) { return 4.0 / 3.0; } left = left - 1; }
+        if (fam_dotted) { if (left == 0) { return 1.5; } left = left - 1; }
+        return 1.6;
+    }
+
+    // Sync: the length in beats. Every switched-on length, sorted, is one step of a ladder: the length at
+    // ladder index i is 2^(i / F) x the (i mod F)-th switched-on family (F = number of families on), since each
+    // family has one length per octave. The knob spreads evenly over the whole ladder: fully left Longest (the
+    // slowest), fully right Shortest (the fastest). Tempo timebase only. No family on: Straight.
+    f32 musical_beats(f32 t)
+    {
+        i32 on = family_count();
+        i32 families = on;
+        bool straight = fam_straight;
+        if (on == 0) { families = 1; straight = true; }
+        i32 lowest = families * (shortest - 4);                // Shortest's straight length
+        i32 highest = families * (longest + 2) - 1;            // the last length below Longest ..
+        if (straight) { highest = highest + 1; }               // .. or Longest itself
+        i32 index = highest - cast(floor(t * cast(highest - lowest, f32) + 0.5), i32);
+        i32 shifted = index + 8 * families;                    // never negative: octaves go down to -4
+        i32 octave = shifted / families - 8;
+        f32 up = 1.0;
+        if (on > 0) { up = family_up(shifted - (octave + 8) * families); }
+        return exp2(cast(octave, f32)) * up;
+    }
+
+    // Step: Min + k x Step (k a whole number) across the knob, never above Max. Step <= 0 or Max <= Min: Min.
+    // The caller turns t around for lengths (knob right = faster = shorter).
+    f32 stepped(f32 t, f32 size, f32 low, f32 high)
+    {
+        if (size <= 0.0 || high <= low)
+        {
+            return low;
+        }
+        // + 0.001: a knob end landing exactly between two steps (range not a whole number of steps) rounds up
+        // even with the float error of the knob position (ratesteps.STEP_BIAS; the text does the same)
+        f32 k = floor(t * (high - low) / size + 0.501);
+        return fmin(high, low + k * size);
+    }
+
+    event_inport NoteEvent notes
+    {
+        ensure_state();
+        follow_source();
+        if (EC.ispoly)
+        {
+            // Per voice this input holds only the voice's own notes.
+            voice_note(notes.type == NoteEvent.NOTE_ON, notes.type == NoteEvent.NOTE_OFF, notes.key,
+                       notes.channel);
+        }
+        else
+        {
+            device_note(1, notes.type == NoteEvent.NOTE_ON, notes.type == NoteEvent.NOTE_OFF, notes.key,
+                        notes.channel);
+        }
+    }
+
+    event_inport NoteEvent notes_b
+    {
+        ensure_state();
+        follow_source();
+        if (own_note_mode())
+        {
+            all_note(notes_b.type == NoteEvent.NOTE_ON, notes_b.key);
+        }
+        else
+        {
+            device_note(2, notes_b.type == NoteEvent.NOTE_ON, notes_b.type == NoteEvent.NOTE_OFF, notes_b.key,
+                        notes_b.channel);
+        }
+    }
+
+    event_inport NoteEvent sc_notes
+    {
+        ensure_state();
+        follow_source();
+        if (own_note_mode())
+        {
+            voice_chooser_note(sc_notes.type == NoteEvent.NOTE_ON, sc_notes.type == NoteEvent.NOTE_OFF,
+                               sc_notes.key, sc_notes.channel);
+        }
+        else
+        {
+            chooser_note(sc_notes.type == NoteEvent.NOTE_ON, sc_notes.type == NoteEvent.NOTE_OFF, sc_notes.key,
+                         sc_notes.channel);
+        }
+    }
+
+    process
+    {
+        ensure_state();
+        follow_source();
+        f32 phase_offset = slot_phase(amt1, amt2, amt3, amt4);   // Phase (Notes start, the LFOs' shift)
+        if (own_note_mode())
+        {
+            if (unmatched_key >= 0 && !recent(unmatched_at))
+            {
+                // No device note matched it: a chosen sidechain source takes over this voice.
+                side_active = true;
+                start(unmatched_key, unmatched_channel);
+                if (side_held == 0)
+                {
+                    release(unmatched_key, unmatched_channel);   // already over: a short trigger
+                }
+                unmatched_key = -1;
+            }
+        }
+
+        i32 held = track_held;
+        if (side_active)
+        {
+            held = side_held;
+        }
+
+        // ---- Trigger mode: Notes and Trigger play the player; leaving Notes lets a held curve go.
+        i32 mode = trigger_mode;
+        if (mode < 0 || mode > 4)
+        {
+            mode = 0;
+        }
+        if (mode == 1 && transport_sync)
+        {
+            mode = 2;                     // LFO with the Transport Sync button on: follows the song position
+        }
+        if (mode != last_mode)
+        {
+            if (last_mode == 0 && held > 0)
+            {
+                send_release(pending_key, pending_channel);
+            }
+            synced = false;               // per voice: join the shared LFO again
+            last_mode = mode;
+        }
+
+        // ---- Trigger: Fire's rising edge or a flip of FIRE_TAP (a click, via the mod) starts the curve.
+        bool fire_now = fire;
+        bool tap_now = fire_tap;
+        if (!fire_seen)
+        {
+            fire_seen = true;
+            last_fire = fire_now;
+            last_tap = tap_now;
+        }
+        bool press = false;
+        if (fire_now && !last_fire)
+        {
+            press = true;
+            since_fire = 0;
+        }
+        else if (since_fire < 1000000)
+        {
+            since_fire = since_fire + 1;
+        }
+        if (tap_now != last_tap && cast(since_fire, f32) > 0.01 * cast(EC.samplerate, f32))
+        {
+            press = true;
+        }
+        last_fire = fire_now;
+        last_tap = tap_now;
+        if (mode == 4 && press)
+        {
+            send_start(60, 0);            // a short note: One-shot
+            send_release(60, 0);
+        }
+
+        // The loop (curve units) and one LFO cycle along the curve: the loop, or there and back (Ping-pong).
+        f32 from = fmin(1.0, fmax(0.0, loop_start));
+        f32 length = fmax(0.0, fmin(1.0, loop_end) - from);
+        f32 period = length;
+        if (pingpong > 0.5)
+        {
+            period = 2.0 * length;
+        }
+
+        // Gate-offs carry the open gate-on's key and channel (the last note released may be another key).
+        if (release_pending)
+        {
+            NoteTriggerEvent off;
+            off.gate = cast(0, i8);
+            off.key = cast(open_key, i8);
+            off.channel = cast(open_channel, i8);
+            off.velocity = cast(0, i8);
+            send trig off;
+            release_pending = false;
+            gate_open = false;
+        }
+        if (start_pending)
+        {
+            if (gate_open)
+            {
+                // A start while the gate is still on (a new note over held ones, Single Trigger off): Bitwig's
+                // player restarts on a rising gate only (live 2026-12-20: the dot restarted, the sound went on),
+                // so the held gate closes first, in the same frame, and the new gate-on restarts the curve.
+                NoteTriggerEvent close;
+                close.gate = cast(0, i8);
+                close.key = cast(open_key, i8);
+                close.channel = cast(open_channel, i8);
+                close.velocity = cast(0, i8);
+                send trig close;
+            }
+            NoteTriggerEvent on;
+            on.gate = cast(1, i8);
+            on.key = cast(pending_key, i8);
+            on.channel = cast(pending_channel, i8);
+            on.velocity = cast(100, i8);
+            send trig on;
+            gate_open = true;
+            open_key = pending_key;
+            open_channel = pending_channel;
+            start_pending = false;
+            pos_value = 0.0;
+            started = true;
+            // The start's leap: Phase into the curve.
+            f32 leap = fmin(0.999, fmax(0.0, phase_offset));
+            jump_left = leap;
+            settle_frames = 3 + cast(floor(leap * 4.0), i32);
+            waiting = true;               // Delay: the clock holds until the Delay time has passed
+            waited = 0.0;
+        }
+        if (release_after_start)
+        {
+            NoteTriggerEvent late;
+            late.gate = cast(0, i8);
+            late.key = cast(open_key, i8);
+            late.channel = cast(open_channel, i8);
+            late.velocity = cast(0, i8);
+            send trig late;
+            release_after_start = false;
+            gate_open = false;
+        }
+
+        f32 sample_rate = cast(EC.samplerate, f32);
+        if (beats_per_frame > 0.0)
+        {
+            last_beats_per_frame = beats_per_frame;
+        }
+        // Unknown tempo (never played): assume 120 BPM.
+        f32 beat_step = (last_beats_per_frame > 0.0) ? last_beats_per_frame : (2.0 / sample_rate);
+        // Per voice, rate is this voice's own (stacked voices too), so voices modulated apart drift apart.
+        // Knob right = faster everywhere. Off: Rate is a speed (2.00 = half the timebase's length, Tempo's
+        // being 1 bar; Hz: the frequency). Step: Min + k x Step in the timebase's unit, lengths from Max (left)
+        // down to Min (right), frequencies from Min up to Max. Rate Steps Sync (called Musical in the code;
+        // Tempo only): note lengths from Longest down to Shortest.
+        bool beat_timebase = timebase == 2;
+        // Tempo has its own Rate Steps popup (Off / Sync / Step), sec and Hz theirs (Off / Step: no Sync)
+        i32 steps_mode = rate_steps;
+        if (!beat_timebase)
+        {
+            steps_mode = 0;
+            if (rate_steps_free == 1) { steps_mode = 2; }
+        }
+        bool musical = steps_mode == 1;
+        bool frequency = timebase == 1;
+        f32 value = 1.0 / fmax(0.0001, rate);
+        if (frequency) { value = rate; }
+        if (steps_mode == 2)
+        {
+            f32 along = 1.0 - knob_position(rate);
+            if (frequency) { along = knob_position(rate); }
+            value = stepped(along, step_size, step_min, step_max);
+        }
+        f32 safe_rate = fmax(0.0001, value);
+
+        f32 interval = safe_rate * sample_rate;                                // seconds
+        if (frequency) { interval = sample_rate / safe_rate; }                 // Hz
+        // Tempo: the interval's length in beats, exact (LFO Sync divides the song position by it).
+        f32 beats = 0.0;
+        if (beat_timebase) { beats = safe_rate * 4.0; }                        // bars
+        if (musical) { beats = musical_beats(knob_position(rate)); }
+        if (beat_timebase) { interval = beats / beat_step; }
+
+        // The player's clock: the Rate's step, held while a start's Delay runs, plus the leap.
+        f32 step = 1.0 / fmax(1.0, interval);
+        f32 clock_step = step;
+        bool hold = false;
+        if (waiting)
+        {
+            if (waited < delay_time(amt1, amt2, amt3, amt4))
+            {
+                hold = true;
+                waited = waited + step;
+            }
+            else
+            {
+                waiting = false;
+            }
+        }
+        // Notes and Trigger: nothing has started the curve yet (a fresh device): the clock stands still, so the
+        // player does not play the curve once on load. (It ran from the first sample on.)
+        if (!started && (mode == 0 || mode == 4))
+        {
+            hold = true;
+        }
+        if (hold)
+        {
+            clock_step = 0.0;
+        }
+        f32 chunk = fmin(0.25, jump_left);
+        jump_left = jump_left - chunk;
+        phase_value = phase_value + clock_step + chunk;
+        if (started)
+        {
+            pos_value = pos_value + clock_step + chunk;
+        }
+
+        if (phase_value >= 1.0)
+        {
+            phase_value = phase_value - floor(phase_value);
+        }
+        phase = phase_value;
+        pos = pos_value;
+
+        f32 flags = 0.0;
+        if (mode == 0 && held > 0)
+        {
+            flags = 1.0;                                                     // gate
+        }
+        if (settle_frames > 0)
+        {
+            flags = flags + 2.0;                                             // settle
+            settle_frames = settle_frames - 1;
+        }
+
+        // ---- The lookup: LFO Free, LFO Sync and Scan read the curve at x (sent on output 0).
+        if (mode == 3)
+        {
+            flags = flags + 4.0;
+            phase = fmin(1.0, fmax(0.0, scan_pos));
+        }
+        if (mode == 1 || mode == 2)
+        {
+            flags = flags + 12.0;                                            // lookup 4 + inside the loop 8
+            f32 u = 0.0;
+            if (period > 0.0)
+            {
+                f32 cycle = fmax(1.0, interval) * period;                  // samples per cycle
+                if (mode == 2 && playing && beats_per_frame > 0.0)
+                {
+                    f64 cycle_beats = cast(cycle, f64) * cast(beats_per_frame, f64);
+                    if (beat_timebase)
+                    {
+                        cycle_beats = cast(beats, f64) * cast(period, f64);
+                    }
+                    f64 cycles = beat_time / cycle_beats;
+                    sync_base = cast(cycles - floor(cycles), f32);
+                }
+                else if (EC.ispoly && !synced)
+                {
+                    // A new voice (a note) joins the shared LFO where it is: notes never restart it.
+                    sync_base = fmin(1.0, fmax(0.0, shared_base));
+                    sync_base = sync_base - floor(sync_base);
+                }
+                else
+                {
+                    sync_base = sync_base + 1.0 / cycle;                    // Free, stopped: runs on by itself
+                    sync_base = sync_base - floor(sync_base);
+                }
+                synced = true;
+                u = sync_base + phase_offset;
+                u = u - floor(u);
+            }
+            f32 along = u * period;
+            if (along > length)
+            {
+                along = 2.0 * length - along;                              // Ping-pong: on the way back
+            }
+            phase = from + along;
+            pos = sync_base;                     // the shared copy hands this to the voices (shared_base)
+        }
+        state = flags;
+
+        if (EC.ispoly)
+        {
+            now = now + 1;
+            if (now > 2000000000)
+            {
+                // About 12 hours at 48 kHz: start the clock over, forgetting old time stamps.
+                clear_time_stamps();
+            }
+        }
+    }
+}

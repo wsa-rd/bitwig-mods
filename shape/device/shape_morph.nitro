@@ -1,0 +1,433 @@
+// Shape Morph: the mod slots M1 .. M4 set to Morph change the curve's shape. A slot has up to 4 targets, each a
+// point (moved to a new place) or a segment (bent to a new curvature); the slot's amount (M<n>_AMT, 0..1, the
+// modulation target) morphs them all from where they are (0) to their targets (1). Several slots may share a
+// point or a segment: their moves add up. research/PLAN-morph.md.
+//
+// The curve itself stays Bitwig's (curve atom, native editor, curve presets); the targets are ours. This is one
+// part of the engine: Bitwig 6.1 on Windows runs at most 30 audio inputs per Nitro component, so the Shape
+// mod (BML, Java) splits the targets into up to 3 parts (3 copies of this component), each holding whole
+// stretches of the curve (see below) with at most 9 key points and 8 targets. It writes, packed as whole numbers
+// below 2^24 (parameter smoothing is off, so they arrive exact):
+//   - the key points: every point a target moves, its neighbours, and the ends of every bent segment, in curve
+//     order. Key i:
+//       kp<i> = round(phase * 4095) * 4096 + round(value * 4095)
+//       kc<j> = the fields of keys 2j (high) and 2j + 1 (low), field = round((c + 1) * 1023) * 2 + link: c the
+//               curvature of the segment that starts at the key, link 1 when that segment changes (the next
+//               key is the next point of the curve and something moves the segment)
+//   - the targets: tg<t> = a point's target place, round(phase * 4095) * 4096 + round(value * 4095), or a
+//     segment's target curvature, round((c + 1) * 1023)
+//   - tc0 .. tc2 = the targets' codes, 7 bits each, 3 per input (target 3m + r at 128^r in tc<m>), code = slot * 32
+//     + kind * 16 + key (kind 0 a point target on that key, 1 a segment target on the segment from that key;
+//     127 no target); tc2's third field: the number of keys
+//
+// A stretch (a run of linked keys) ends at points nothing moves, so the stretches are independent: each one's
+// output is (the stretch with its targets applied - the stretch as it is), and the parts' outputs add up
+// (shape_fxheight adds them to the curve). Bitwig's curve between two points (bitwig.jar rkd, the editor's own
+// value-at-phase): with u = 0..1 across the segment and c the curvature of its left point, q(u) = u * (1 + c) -
+// c * u * u, value = left + (right - left) * q(q(u)). Envelope kind: before the first point and after the last
+// the curve stays at their values.
+//
+// Where the points go (the user's rule, 2026-12-13): a point that does not move sideways is a wall; points
+// moving into each other stop together where they meet, a fast one that catches a slower one stays with it.
+// That is a weighted pool-adjacent-violators pass over the moved places, weight 1 / |sideways move|, walls
+// fixed. Values stay in 0..1, curvatures in -1..1, places in 0..1.
+// Nothing at work (every amount 0, or no target): both outputs 0, so the curve is Bitwig's, bit for bit.
+// Reverse (a slot's selector M<n>_FX 8): the same at the mirror place 1 - x (mirror_delta).
+component shape_morph
+{
+    const i32 REVERSE = 8;               // M<n>_FX: the slot is a Reverse (CurveEffects.java, build.py MODES)
+
+    audio_inport f32 x;          // playhead position (shape_pos)
+    audio_inport f32 amt1;       // M1_AMT .. M4_AMT: how far (0..1), modulated (the modulation targets)
+    audio_inport f32 amt2;
+    audio_inport f32 amt3;
+    audio_inport f32 amt4;
+    audio_inport f32 kp0;        // the key points: phase and value
+    audio_inport f32 kp1;
+    audio_inport f32 kp2;
+    audio_inport f32 kp3;
+    audio_inport f32 kp4;
+    audio_inport f32 kp5;
+    audio_inport f32 kp6;
+    audio_inport f32 kp7;
+    audio_inport f32 kp8;
+    audio_inport f32 kc0;        // two keys' curvature and link each
+    audio_inport f32 kc1;
+    audio_inport f32 kc2;
+    audio_inport f32 kc3;
+    audio_inport f32 kc4;
+    audio_inport f32 tg0;        // the targets: a place or a curvature
+    audio_inport f32 tg1;
+    audio_inport f32 tg2;
+    audio_inport f32 tg3;
+    audio_inport f32 tg4;
+    audio_inport f32 tg5;
+    audio_inport f32 tg6;
+    audio_inport f32 tg7;
+    audio_inport f32 tc0;        // the targets' codes (and the number of keys)
+    audio_inport f32 tc1;
+    audio_inport f32 tc2;
+
+    value_inport i32 fx1;        // M1_FX .. M4_FX: the slots' modes (Reverse: the same at 1 - x too)
+    value_inport i32 fx2;
+    value_inport i32 fx3;
+    value_inport i32 fx4;
+
+    audio_outport f32 delta;         // the targets at x: moved minus as it is
+    audio_outport f32 mirror_delta;  // Reverse: the same at 1 - x, else 0
+
+    // ---------------------------------------------------------------- packing
+
+    f32 high(f32 packed)
+    {
+        return floor(packed / 4096.0);
+    }
+
+    f32 low(f32 packed)
+    {
+        return packed - floor(packed / 4096.0) * 4096.0;
+    }
+
+    f32 field_of(f32 field)
+    {
+        return floor(field / 2.0);
+    }
+
+    f32 linked(f32 field)
+    {
+        return field - floor(field / 2.0) * 2.0;
+    }
+
+    f32 seven(f32 packed)
+    {
+        return packed - floor(packed / 128.0) * 128.0;
+    }
+
+    // ---------------------------------------------------------------- curve
+
+    // Bitwig's segment shape (bitwig.jar rkd): q applied twice, c = the left point's curvature (-1..1).
+    f32 shape(f32 u, f32 c)
+    {
+        f32 a = u * (1.0 + c) - c * u * u;
+        return a * (1.0 + c) - c * a * a;
+    }
+
+    f32 across(f32 at, f32 x0, f32 x1)
+    {
+        f32 u = 1.0;
+        if (x1 - x0 > 0.0000001)
+        {
+            u = fmin(1.0, fmax(0.0, (at - x0) / (x1 - x0)));
+        }
+        return u;
+    }
+
+    // ---------------------------------------------------------------- process
+
+    process
+    {
+        f32 out_delta = 0.0;
+        f32 out_mirror = 0.0;
+        i32 passes = 1;
+        if (fx1 == REVERSE || fx2 == REVERSE || fx3 == REVERSE || fx4 == REVERSE)
+        {
+            passes = 2;                  // the second pass: at the mirror place
+        }
+
+        // ---- the targets
+        f32[4] amount = zero_init;
+        amount[0] = fmin(1.0, fmax(0.0, amt1));
+        amount[1] = fmin(1.0, fmax(0.0, amt2));
+        amount[2] = fmin(1.0, fmax(0.0, amt3));
+        amount[3] = fmin(1.0, fmax(0.0, amt4));
+        f32[8] code = zero_init;
+        f32[8] word = zero_init;
+        f32 rest = tc0;
+        code[0] = seven(rest);
+        rest = floor(rest / 128.0);
+        code[1] = seven(rest);
+        rest = floor(rest / 128.0);
+        code[2] = seven(rest);
+        rest = tc1;
+        code[3] = seven(rest);
+        rest = floor(rest / 128.0);
+        code[4] = seven(rest);
+        rest = floor(rest / 128.0);
+        code[5] = seven(rest);
+        rest = tc2;
+        code[6] = seven(rest);
+        rest = floor(rest / 128.0);
+        code[7] = seven(rest);
+        f32 used = floor(rest / 128.0);
+        word[0] = tg0;
+        word[1] = tg1;
+        word[2] = tg2;
+        word[3] = tg3;
+        word[4] = tg4;
+        word[5] = tg5;
+        word[6] = tg6;
+        word[7] = tg7;
+        bool active = false;
+        for (i32 t = 0; t < 8; ++t)
+        {
+            if (code[t] < 126.5)
+            {
+                i32 slot = cast(floor(code[t] / 32.0), i32);
+                if (amount[slot] > 0.0)
+                {
+                    active = true;
+                }
+            }
+        }
+        i32 n = cast(used, i32);
+        if (n > 9)
+        {
+            n = 9;
+        }
+
+        if (active && n > 1)
+        {
+            // ---- the key points: as they are (whole numbers kept for exact differences)
+            f32[9] px = zero_init;       // phase * 4095
+            f32[9] py = zero_init;       // value * 4095
+            f32[9] pf = zero_init;       // curvature field, (c + 1) * 1023
+            f32[9] link = zero_init;
+            px[0] = high(kp0);
+            py[0] = low(kp0);
+            px[1] = high(kp1);
+            py[1] = low(kp1);
+            px[2] = high(kp2);
+            py[2] = low(kp2);
+            px[3] = high(kp3);
+            py[3] = low(kp3);
+            px[4] = high(kp4);
+            py[4] = low(kp4);
+            px[5] = high(kp5);
+            py[5] = low(kp5);
+            px[6] = high(kp6);
+            py[6] = low(kp6);
+            px[7] = high(kp7);
+            py[7] = low(kp7);
+            px[8] = high(kp8);
+            py[8] = low(kp8);
+            pf[0] = field_of(high(kc0));
+            link[0] = linked(high(kc0));
+            pf[1] = field_of(low(kc0));
+            link[1] = linked(low(kc0));
+            pf[2] = field_of(high(kc1));
+            link[2] = linked(high(kc1));
+            pf[3] = field_of(low(kc1));
+            link[3] = linked(low(kc1));
+            pf[4] = field_of(high(kc2));
+            link[4] = linked(high(kc2));
+            pf[5] = field_of(low(kc2));
+            link[5] = linked(low(kc2));
+            pf[6] = field_of(high(kc3));
+            link[6] = linked(high(kc3));
+            pf[7] = field_of(low(kc3));
+            link[7] = linked(low(kc3));
+            pf[8] = field_of(high(kc4));
+            link[8] = linked(high(kc4));
+            f32[9] bx = zero_init;
+            f32[9] by = zero_init;
+            f32[9] bc = zero_init;
+            for (i32 i = 0; i < 9; ++i)
+            {
+                bx[i] = px[i] / 4095.0;
+                by[i] = py[i] / 4095.0;
+                bc[i] = (pf[i] - 1023.0) / 1023.0;
+            }
+
+            // ---- the moves: each target as far as its slot's amount says, added up
+            f32[9] dx = zero_init;
+            f32[9] dy = zero_init;
+            f32[9] dc = zero_init;
+            for (i32 t = 0; t < 8; ++t)
+            {
+                if (code[t] < 126.5)
+                {
+                    f32 slot_part = floor(code[t] / 32.0);
+                    f32 within = code[t] - slot_part * 32.0;
+                    f32 is_shape = floor(within / 16.0);
+                    i32 k = cast(within - is_shape * 16.0, i32);
+                    f32 a = amount[cast(slot_part, i32)];
+                    if (a > 0.0 && k < n)
+                    {
+                        if (is_shape < 0.5)
+                        {
+                            dx[k] = dx[k] + a * (high(word[t]) - px[k]) / 4095.0;
+                            dy[k] = dy[k] + a * (low(word[t]) - py[k]) / 4095.0;
+                        }
+                        else
+                        {
+                            dc[k] = dc[k] + a * (word[t] - pf[k]) / 1023.0;
+                        }
+                    }
+                }
+            }
+            f32[9] mx = zero_init;
+            f32[9] my = zero_init;
+            f32[9] mc = zero_init;
+            for (i32 i = 0; i < n; ++i)
+            {
+                mx[i] = bx[i];
+                my[i] = by[i];
+                mc[i] = bc[i];
+                if (dy[i] != 0.0)
+                {
+                    my[i] = fmin(1.0, fmax(0.0, by[i] + dy[i]));
+                }
+                if (dc[i] != 0.0)
+                {
+                    mc[i] = fmin(1.0, fmax(-1.0, bc[i] + dc[i]));
+                }
+            }
+
+            // ---- where the points go: per stretch, walls fixed, points moving into each other stop together
+            f32[9] bsum = zero_init;     // blocks: weight * place, weight, wall (1) and its place, first key
+            f32[9] bweight = zero_init;
+            f32[9] bwall = zero_init;
+            f32[9] bz = zero_init;
+            f32[9] bstart = zero_init;
+            i32 first = 0;
+            for (i32 i = 0; i < n; ++i)
+            {
+                bool ends = i == n - 1;
+                if (!ends)
+                {
+                    ends = link[i] < 0.5;
+                }
+                if (ends)
+                {
+                    i32 blocks = 0;
+                    for (i32 j = first; j <= i; ++j)
+                    {
+                        f32 z = fmin(1.0, fmax(0.0, bx[j] + dx[j]));
+                        bstart[blocks] = cast(j, f32);
+                        bz[blocks] = z;
+                        if (dx[j] == 0.0)
+                        {
+                            bwall[blocks] = 1.0;
+                            bweight[blocks] = 0.0;
+                            bsum[blocks] = 0.0;
+                        }
+                        else
+                        {
+                            f32 w = 1.0 / fabs(dx[j]);
+                            bwall[blocks] = 0.0;
+                            bweight[blocks] = w;
+                            bsum[blocks] = w * z;
+                        }
+                        blocks = blocks + 1;
+                        for (i32 m = 0; m < 9; ++m)
+                        {
+                            if (blocks > 1)
+                            {
+                                i32 lo = blocks - 2;
+                                i32 hi = blocks - 1;
+                                f32 left = bz[lo];
+                                if (bwall[lo] < 0.5)
+                                {
+                                    left = bsum[lo] / bweight[lo];
+                                }
+                                f32 right = bz[hi];
+                                if (bwall[hi] < 0.5)
+                                {
+                                    right = bsum[hi] / bweight[hi];
+                                }
+                                if (left > right)
+                                {
+                                    if (bwall[hi] > 0.5 && bwall[lo] < 0.5)
+                                    {
+                                        bwall[lo] = 1.0;
+                                        bz[lo] = bz[hi];
+                                    }
+                                    bsum[lo] = bsum[lo] + bsum[hi];
+                                    bweight[lo] = bweight[lo] + bweight[hi];
+                                    blocks = blocks - 1;
+                                }
+                            }
+                        }
+                    }
+                    for (i32 b = 0; b < blocks; ++b)
+                    {
+                        f32 place = bz[b];
+                        if (bwall[b] < 0.5)
+                        {
+                            place = bsum[b] / bweight[b];
+                        }
+                        i32 key_from = cast(bstart[b], i32);
+                        i32 key_to = i + 1;
+                        if (b + 1 < blocks)
+                        {
+                            key_to = cast(bstart[b + 1], i32);
+                        }
+                        for (i32 j = key_from; j < key_to; ++j)
+                        {
+                            mx[j] = place;
+                        }
+                    }
+                    first = i + 1;
+                }
+            }
+
+            // ---- each stretch: moved minus as it is (at x; with Reverse at 1 - x too)
+            for (i32 pass = 0; pass < passes; ++pass)
+            {
+                f32 at = x;
+                if (pass == 1)
+                {
+                    at = 1.0 - x;
+                }
+                f32 sum = 0.0;
+                first = 0;
+                for (i32 i = 0; i < n; ++i)
+                {
+                    bool ends = i == n - 1;
+                    if (!ends)
+                    {
+                        ends = link[i] < 0.5;
+                    }
+                    if (ends)
+                    {
+                        f32 moved_value = my[first];
+                        f32 base_value = by[first];
+                        if (at >= mx[i])
+                        {
+                            moved_value = my[i];
+                        }
+                        if (at >= bx[i])
+                        {
+                            base_value = by[i];
+                        }
+                        for (i32 j = first; j < i; ++j)
+                        {
+                            if (at >= mx[j] && at < mx[j + 1])
+                            {
+                                f32 um = across(at, mx[j], mx[j + 1]);
+                                moved_value = my[j] + (my[j + 1] - my[j]) * shape(um, mc[j]);
+                            }
+                            if (at >= bx[j] && at < bx[j + 1])
+                            {
+                                f32 ub = across(at, bx[j], bx[j + 1]);
+                                base_value = by[j] + (by[j + 1] - by[j]) * shape(ub, bc[j]);
+                            }
+                        }
+                        sum = sum + (moved_value - base_value);
+                        first = i + 1;
+                    }
+                }
+                if (pass == 0)
+                {
+                    out_delta = sum;
+                }
+                else
+                {
+                    out_mirror = sum;
+                }
+            }
+        }
+        delta = out_delta;
+        mirror_delta = out_mirror;
+    }
+}

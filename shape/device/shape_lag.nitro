@@ -1,0 +1,66 @@
+// Shape output stage:
+//   - Bipolar (+/-): maps the curve's 0..1 to -1..1. Done here, not in the curve atom,
+//     so the curve display keeps its scale when bipolar is on.
+//   - Amount (output scaling, the bar right of the curve).
+//   - Smoothing: a one-pole lag before the modulation output, set by the mod slots whose selector is Smooth
+//     (M<n>_FX 10, research/PLAN-ui.md): the slot's amount on Segments' smoothing scale, 0.01 ms (0 %: below one
+//     sample, no smoothing) .. 10 ms (50 %) .. 10 s (100 %); several Smooth slots: the longest. No Smooth slot:
+//     no smoothing (the default since 2026-12-13; before, a Smoothing knob with 10 ms by default).
+//   - Per voice (Bitwig's Per-voice on), Amount and the slots' amounts are this voice's own, stacked voices too.
+// Its input is shape_fxheight's value (the curve with the mod slots and curve effects). The playhead position
+// is worked out in shape_pos.
+component shape_lag
+{
+    const i32 SMOOTH = 10;       // M<n>_FX: the slot is the Smooth knob (CurveEffects.java, build.py MODES)
+
+    f32 smoothed = 0.0;
+
+    audio_inport f32 curve;      // shape_fxheight value (0..1)
+    audio_inport f32 amount;
+    audio_inport f32 amt1;       // M1_AMT .. M4_AMT (0..1, modulated)
+    audio_inport f32 amt2;
+    audio_inport f32 amt3;
+    audio_inport f32 amt4;
+    value_inport bool bipolar;
+    value_inport i32 fx1;        // M1_FX .. M4_FX: what the slot does
+    value_inport i32 fx2;
+    value_inport i32 fx3;
+    value_inport i32 fx4;
+
+    audio_outport f32 out;
+
+    // The longest smoothing of the Smooth slots, as the knob's log10 seconds (-5 .. 1); none: -6 (off).
+    f32 smooth_log(f32 a1, f32 a2, f32 a3, f32 a4)
+    {
+        f32 best = 0.0 - 6.0;          // no unary minus in Nitro
+        if (fx1 == SMOOTH) { best = fmax(best, 6.0 * fmin(1.0, fmax(0.0, a1)) - 5.0); }
+        if (fx2 == SMOOTH) { best = fmax(best, 6.0 * fmin(1.0, fmax(0.0, a2)) - 5.0); }
+        if (fx3 == SMOOTH) { best = fmax(best, 6.0 * fmin(1.0, fmax(0.0, a3)) - 5.0); }
+        if (fx4 == SMOOTH) { best = fmax(best, 6.0 * fmin(1.0, fmax(0.0, a4)) - 5.0); }
+        return best;
+    }
+
+    process
+    {
+        f32 sample_rate = cast(EC.samplerate, f32);
+
+        f32 shaped = curve;
+        if (bipolar)
+        {
+            shaped = curve * 2.0 - 1.0;
+        }
+        f32 target = shaped * amount;
+        f32 coefficient = 1.0;
+        f32 lag_log = smooth_log(amt1, amt2, amt3, amt4);
+        if (lag_log > 0.0 - 5.5)
+        {
+            f32 lag_samples = exp(lag_log * 2.30258509) * sample_rate;     // seconds = 10 ^ lag_log
+            if (lag_samples >= 1.0)
+            {
+                coefficient = 1.0 - exp(0.0 - 1.0 / lag_samples);
+            }
+        }
+        smoothed = smoothed + (target - smoothed) * coefficient;
+        out = smoothed;
+    }
+}

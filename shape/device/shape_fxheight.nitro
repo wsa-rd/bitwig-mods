@@ -1,0 +1,138 @@
+// Shape curve effects, the height kind (research/PLAN-curve-effects.md sections 3.4 - 3.6). A mod slot M<n>
+// set to Fold, Invert or Steps (M<n>_FX, the selector under the M knob: Off / Morph / Fold / ...) changes
+// how high the whole curve is, as far as the slot's amount M<n>_AMT (the knob, a modulation target) says.
+// First the Morph targets: the curve atom's value plus the engine parts' outputs (shape_morph, up to 3 parts,
+// research/PLAN-morph.md; all 0: the curve as it is, bit for bit). Then the effects, in slot order, M1 -> M4,
+// before Smoothing, Bipolar and Amount (shape_lag). An amount of 0 (or no effect): the value goes through as
+// it is, bit for bit.
+//   Fold   (2): the curve grows 1 x (0 %) .. 4 x (100 %) from the bottom (Bipolar off: 0 stays 0) or the middle
+//               (Bipolar on: the bipolar 0 stays), and folds back at the top and the bottom (a mirror there:
+//               straight lines stay straight)
+//   Invert (3): v + a (1 - 2 v): 100 % upside down, 50 % flat in the middle, a fade in between
+//   Steps  (4): the heights snap to N = round(2^(1 + 4 (1 - a))) steps (32 just above 0 %, 8 at 50 %, 2 at
+//               100 %); Bipolar off: the bottom and the top are steps; Bipolar on: the middle is always a step
+// Before them, Reverse (8): the curve flipped left to right, faded in by the knob: (1 - w) curve + w mirror, the
+// mirror = the morphed curve at 1 - x (the mirror curve atom at shape_pos's mirror_x, plus the engine parts'
+// mirror_delta). 50 % = the curve and its mirror image mixed (symmetric), 100 % = flipped. Several Reverse
+// slots fold together (w = w + a - 2 w a): two at 100 % flip back. No Reverse slot or amount 0: as it is, bit
+// for bit.
+// The other codes are not this stage's: 0 Off (an empty slot), 1 Morph (shape_morph's targets), 5 Delay and
+// 9 Phase (shape_trigger.nitro), 6 / 7 Skew Early / Late (shape_pos.nitro), 10 Smooth (shape_lag).
+component shape_fxheight
+{
+    const i32 FOLD = 2;
+    const i32 INVERT = 3;
+    const i32 STEPS = 4;
+    const i32 REVERSE = 8;
+
+    audio_inport f32 curve;      // the curve atom's value (shape_pick: 0..1)
+    audio_inport f32 delta1;     // shape_morph parts 1 .. 3: the Morph targets at x (moved minus as it is)
+    audio_inport f32 delta2;
+    audio_inport f32 delta3;
+    audio_inport f32 amt1;       // M1_AMT .. M4_AMT: how much (0..1), modulated
+    audio_inport f32 amt2;
+    audio_inport f32 amt3;
+    audio_inport f32 amt4;
+    audio_inport f32 mirror;     // the mirror curve atom out 0: the curve at 1 - x (Reverse)
+    audio_inport f32 mirror_delta1;  // shape_morph parts 1 .. 3: the Morph targets at 1 - x
+    audio_inport f32 mirror_delta2;
+    audio_inport f32 mirror_delta3;
+    value_inport i32 fx1;        // M1_FX .. M4_FX: the slot's effect
+    value_inport i32 fx2;
+    value_inport i32 fx3;
+    value_inport i32 fx4;
+    value_inport bool bipolar;   // Bipolar: Fold grows from the middle, Steps keep the middle
+
+    audio_outport f32 out;       // the curve with the height effects (0..1)
+
+    // rounds half away from zero, so the bipolar steps are the same above and below the middle
+    f32 nearest(f32 x)
+    {
+        f32 r = floor(x + 0.5);
+        if (x < 0.0)
+        {
+            r = 0.0 - floor(0.5 - x);
+        }
+        return r;
+    }
+
+    f32 effect(f32 v, i32 code, f32 amount)
+    {
+        f32 a = fmin(1.0, fmax(0.0, amount));
+        f32 shaped = v;
+        if (a > 0.0)
+        {
+            if (code == FOLD)
+            {
+                f32 middle = 0.0;
+                if (bipolar)
+                {
+                    middle = 0.5;
+                }
+                f32 s = middle + (v - middle) * (1.0 + 3.0 * a);
+                f32 t = s - 2.0 * floor(s / 2.0);        // 0..2: up, then back down
+                shaped = t;
+                if (t > 1.0)
+                {
+                    shaped = 2.0 - t;
+                }
+            }
+            else if (code == INVERT)
+            {
+                shaped = v + a * (1.0 - 2.0 * v);
+            }
+            else if (code == STEPS)
+            {
+                f32 n = floor(exp2(1.0 + 4.0 * (1.0 - a)) + 0.5);
+                if (bipolar)
+                {
+                    f32 m = fmax(1.0, floor(n / 2.0));
+                    shaped = 0.5 + nearest((v - 0.5) * 2.0 * m) / (2.0 * m);
+                }
+                else
+                {
+                    shaped = nearest(v * (n - 1.0)) / (n - 1.0);
+                }
+            }
+            shaped = fmin(1.0, fmax(0.0, shaped));
+        }
+        return shaped;
+    }
+
+    // Reverse: one slot's part in the mirror's weight (two flips cancel: w + a - 2 w a)
+    f32 flip(f32 w, i32 code, f32 amount)
+    {
+        f32 out_w = w;
+        if (code == REVERSE)
+        {
+            f32 a = fmin(1.0, fmax(0.0, amount));
+            out_w = w + a - 2.0 * w * a;
+        }
+        return out_w;
+    }
+
+    process
+    {
+        f32 moves = delta1 + delta2 + delta3;
+        f32 value = curve;
+        if (moves != 0.0)
+        {
+            value = fmin(1.0, fmax(0.0, curve + moves));
+        }
+        f32 v = value;
+        f32 w = flip(0.0, fx1, amt1);
+        w = flip(w, fx2, amt2);
+        w = flip(w, fx3, amt3);
+        w = flip(w, fx4, amt4);
+        if (w > 0.0)
+        {
+            f32 m = fmin(1.0, fmax(0.0, mirror + (mirror_delta1 + mirror_delta2 + mirror_delta3)));
+            v = (1.0 - w) * value + w * m;
+        }
+        v = effect(v, fx1, amt1);
+        v = effect(v, fx2, amt2);
+        v = effect(v, fx3, amt3);
+        v = effect(v, fx4, amt4);
+        out = v;
+    }
+}

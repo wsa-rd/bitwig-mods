@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "projectId": "shape.shape",
+  "name": "Shape",
+  "revision": 21,
+  "surface": "modulator",
+  "target": {
+    "bitwigVersion": "6.1.7",
+    "platform": "windows-x86_64"
+  },
+  "identity": {
+    "uuid": "19764ee4-4f96-49f1-8f29-f26568c0a746",
+    "creator": "Shape",
+    "category": "Envelope"
+  },
+  "presentation": {
+    "type": "modulator",
+    "description": "Curve envelope with a note-sidechain trigger."
+  },
+  "sources": {
+    "nitro": [
+      "shape_trigger.nitro",
+      "shape_pos.nitro",
+      "shape_pick.nitro",
+      "shape_morph.nitro",
+      "shape_fxheight.nitro",
+      "shape_lag.nitro",
+      "shape_stepsel.nitro"
+    ]
+  },
+  "adapter": {
+    "type": "external-builder",
+    "argv": [
+      "python",
+      "{workspace}/build.py",
+      "--out",
+      "{output}"
+    ]
+  },
+  "output": {
+    "path": "../Shape.bwmodulator",
+    "libraryPath": "Shape.bwmodulator"
+  }
+}

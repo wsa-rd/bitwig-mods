@@ -1,0 +1,23 @@
+// Shape value pick: the curve's value from the player (Bitwig's curve atom, playing on the trigger engine's
+// clock) or from the lookup (a copy of the curve, read at shape_pos's dot_x): LFO Sync and Scan, and the time
+// curve effects Skew and Reverse (they read the curve at another place than the player is). shape_pos says
+// which (pick). Its own small component: the lookup is read at shape_pos's place, so shape_pos can't take
+// the lookup's value itself (that would be a loop), and shape_modpoint has no audio input to spare (Bitwig
+// 6.1 on Windows: at most 30 per Nitro component).
+component shape_pick
+{
+    audio_inport f32 curve;      // the player: curve atom out 0 (0..1)
+    audio_inport f32 lookup;     // the lookup curve atom out 0: the curve at shape_pos's dot_x
+    audio_inport f32 pick;       // shape_pos: 1 the lookup, 0 the player
+
+    audio_outport f32 value;     // the curve's value where it is read
+
+    process
+    {
+        value = curve;
+        if (pick > 0.5)
+        {
+            value = lookup;
+        }
+    }
+}

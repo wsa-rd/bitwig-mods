@@ -1,0 +1,32 @@
+// Shape Rate Steps, Step mode: every timebase keeps its own Step / Min / Max (ratesteps.STEP_SETTINGS: a
+// range that makes sense for its unit). This hands the trigger engine the current timebase's three.
+// (9 audio inputs; Nitro's limit is 30, NITRO015.)
+component shape_stepsel
+{
+    audio_inport f32 size0;
+    audio_inport f32 size1;
+    audio_inport f32 size2;
+    audio_inport f32 low0;
+    audio_inport f32 low1;
+    audio_inport f32 low2;
+    audio_inport f32 high0;
+    audio_inport f32 high1;
+    audio_inport f32 high2;
+    value_inport i32 timebase;          // 0 sec, 1 Hz, 2 Tempo (as shape_trigger)
+
+    audio_outport f32 step_size;
+    audio_outport f32 step_min;
+    audio_outport f32 step_max;
+
+    process
+    {
+        f32 size = size0;
+        f32 low = low0;
+        f32 high = high0;
+        if (timebase == 1) { size = size1; low = low1; high = high1; }
+        if (timebase == 2) { size = size2; low = low2; high = high2; }
+        step_size = size;
+        step_min = low;
+        step_max = high;
+    }
+}

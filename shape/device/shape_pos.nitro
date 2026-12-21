@@ -1,0 +1,275 @@
+// Shape playhead position: where on the curve (0..1) the curve is read, for the white dot, for the mod
+// points (shape_modpoint reads it) and for the lookup curve atom (a copy of the curve, read at this place).
+//
+// Worked out, not measured (2026-12-11): the player moves by its clock's steps (the trigger engine's output 0:
+// one cycle = the whole curve; a leap of the clock moves it, live check C6) and plays its play mode. Bitwig's own
+// help (Modulators-resources, segments-modulator.behavior.desc): One-shot plays thru at note on; Hold defines the
+// sustain level / release start; Looping loops forward on sustain; Ping Pong loops back and forth on sustain.
+// So the dot takes the same steps under the same rules: the play mode and the loop markers' and the hold
+// point's places come from parameters the Shape mod keeps in step with the curve, the sustain (gate) from
+// the trigger engine (a note held, or an LFO). The dot sits where the player is, on the curve, at any rate.
+// Not known, taken as: released (or never sustained) it plays forward from where it is to the end (Hold, before
+// reaching the hold point, too; Ping Pong, going back, turns forward).
+// (Before 2026-12-11 the curve atom's "phase" output, calibrated over the first 1 % of the curve after each
+// start: at fast rates a few samples, and an LFO never restarts, so a bad calibration stayed: the dot stuck at
+// the right, or crawled near the left off the line.)
+// (Split out of shape_modpoint in rev 21: the mod points need its audio inputs, and Bitwig 6.1 on Windows
+// runs at most 30 audio inputs per Nitro component.)
+//
+// Trigger modes (shape_trigger, its state: gate 1 + settle 2 + lookup 4 + loop lookup 8): LFO Free, LFO Sync
+// and Scan play the curve with the lookup at x, which comes in on `ramp` then (the LFOs: inside the loop
+// markers); the player's dot waits meanwhile.
+//
+// Time curve effects (a mod slot's selector, M<n>_FX; research/PLAN-curve-effects.md):
+//   Skew Early (6) / Skew Late (7): the points slide earlier / later. The curve's start, its end, the hold
+//     point (Hold) and the loop markers (Looping, Ping Pong; the loop in LFO Sync) stay put: each stretch
+//     between them is read at a bent place u' = q(q(u)), q(u) = u + c u (1 - u) (Bitwig's own segment bend),
+//     u = 0..1 across the stretch, c = the knob (Early) or minus the knob (Late); several Skew slots in slot
+//     order. 100 % Early: a quarter of the stretch's time covers about 68 % of it. Never runs back. The curve's
+//     value then comes from the lookup at dot_x (pick 1; shape_pick), not from the player. Chosen by the
+//     slots' modes, not their amounts: turning a knob to 0 never swaps players mid-note.
+//   Reverse (8) flips the curve left to right (shape_fxheight blends the curve with its mirror image): the
+//     mirror is read at mirror_x = 1 - dot_x (the mirror curve atom, a second copy of the curve). The dot still
+//     runs left to right, with the markers where they are.
+//   Delay (5) is the trigger engine's (the clock holds).
+// No Skew slot: the place as before, bit for bit.
+component shape_pos
+{
+    f32 prev_ramp = 0.0;
+    f32 prev_pos = 0.0;
+    f32 x = 0.0;                 // the player's place on the curve (0..1)
+    f32 dir = 1.0;               // Ping Pong: 1 forward, -1 back
+    bool sustain = false;        // held since the start: loops loop, Hold waits at the hold point
+
+    const i32 SKEW_EARLY = 6;    // M<n>_FX codes (CurveEffects.java, build.py MODES)
+    const i32 SKEW_LATE = 7;
+
+    audio_inport f32 ramp;       // trigger engine output 0: the player's clock (lookup modes: the lookup's x)
+    audio_inport f32 pos;        // trigger engine: position count since the last start (resets at a start)
+    audio_inport f32 state;      // trigger engine: gate 1 + settle 2 + lookup 4 + loop lookup (LFO Sync) 8
+    audio_inport f32 loop_start;     // the loop markers' places on the curve (0..1), kept by the mod
+    audio_inport f32 loop_end;
+    audio_inport f32 play_mode;      // 0 One-shot, 1 Hold, 2 Looping, 3 Ping Pong, kept by the mod
+    audio_inport f32 hold_at;        // the hold point's place on the curve (0..1), kept by the mod
+    audio_inport f32 amt1;           // M1_AMT .. M4_AMT: how much (0..1), modulated
+    audio_inport f32 amt2;
+    audio_inport f32 amt3;
+    audio_inport f32 amt4;
+    value_inport i32 fx1;            // M1_FX .. M4_FX: the slot's mode
+    value_inport i32 fx2;
+    value_inport i32 fx3;
+    value_inport i32 fx4;
+
+    audio_outport f32 dot_x;     // where the curve is read (curve units, 0..1 over the curve): the dot, the lookup
+    audio_outport f32 mirror_x;  // 1 - dot_x: where the mirror curve atom reads (Reverse)
+    audio_outport f32 pick;      // 1: the lookup gives the value (LFO Sync, Scan, a Skew slot); 0: the player
+
+    bool any_skew()
+    {
+        return fx1 == SKEW_EARLY || fx1 == SKEW_LATE || fx2 == SKEW_EARLY || fx2 == SKEW_LATE
+            || fx3 == SKEW_EARLY || fx3 == SKEW_LATE || fx4 == SKEW_EARLY || fx4 == SKEW_LATE;
+    }
+
+    // Bitwig's segment bend: q(u) = u (1 + c) - c u^2 = u + c u (1 - u): 0 and 1 stay exactly, never runs back
+    // for -1 <= c <= 1.
+    f32 bend(f32 u, f32 c)
+    {
+        return u + c * u * (1.0 - u);
+    }
+
+    // One slot's skew of u (0..1 across a stretch), its knob a.
+    f32 skew_slot(f32 u, i32 fx, f32 a)
+    {
+        f32 c = fmin(1.0, fmax(0.0, a));
+        if (fx == SKEW_LATE)
+        {
+            c = -c;
+        }
+        f32 out = u;
+        if (fx == SKEW_EARLY || fx == SKEW_LATE)
+        {
+            out = bend(bend(u, c), c);
+        }
+        return out;
+    }
+
+    // The place r (0..1) skewed inside its stretch: between 0, 1 and the anchors a, b, h that are > 0 (pass -1
+    // for none). Slots in order M1 -> M4.
+    f32 skewed(f32 r, f32 a, f32 b, f32 h, f32 a1, f32 a2, f32 a3, f32 a4)
+    {
+        f32 lo = 0.0;
+        f32 hi = 1.0;
+        if (a >= 0.0 && a <= r && a > lo) { lo = a; }
+        if (a >= 0.0 && a > r && a < hi) { hi = a; }
+        if (b >= 0.0 && b <= r && b > lo) { lo = b; }
+        if (b >= 0.0 && b > r && b < hi) { hi = b; }
+        if (h >= 0.0 && h <= r && h > lo) { lo = h; }
+        if (h >= 0.0 && h > r && h < hi) { hi = h; }
+        f32 out = r;
+        f32 span = hi - lo;
+        if (span > 0.000001)
+        {
+            f32 u = fmin(1.0, fmax(0.0, (r - lo) / span));
+            u = skew_slot(u, fx1, a1);
+            u = skew_slot(u, fx2, a2);
+            u = skew_slot(u, fx3, a3);
+            u = skew_slot(u, fx4, a4);
+            out = lo + u * span;
+        }
+        return out;
+    }
+
+    process
+    {
+        f32 flags = floor(state + 0.5);
+        bool loop_lookup = flags >= 8.0;
+        if (loop_lookup)
+        {
+            flags = flags - 8.0;
+        }
+        bool lookup_on = flags >= 4.0;
+        if (lookup_on)
+        {
+            flags = flags - 4.0;
+        }
+        if (flags >= 2.0)
+        {
+            flags = flags - 2.0;             // settle: the start's leap, taken step by step like the player
+        }
+        bool gate = flags >= 1.0;
+
+        bool skew_on = any_skew();
+
+        // the clock's step since the last sample (its steps stay below 1, so a drop is a wrap)
+        f32 step = ramp - prev_ramp;
+        if (step < 0.0)
+        {
+            step = step + 1.0;
+        }
+        bool start = pos < prev_pos || (prev_pos == 0.0 && pos > 0.0);
+        if (start)
+        {
+            x = 0.0;
+            dir = 1.0;
+            sustain = true;
+            step = pos;                      // the count restarts with this sample's step
+        }
+        if (!gate)
+        {
+            sustain = false;
+        }
+
+        f32 from = fmin(1.0, fmax(0.0, loop_start));
+        f32 to = fmin(1.0, fmax(from, loop_end));
+        f32 hold = fmin(1.0, fmax(0.0, hold_at));
+        f32 length = to - from;
+        f32 mode = floor(play_mode + 0.5);
+        bool looping = sustain && length > 0.0001 && mode >= 2.0;
+
+        if (!lookup_on)
+        {
+            if (sustain && mode == 1.0 && x <= hold)
+            {
+                x = fmin(x + step, hold);    // Hold: waits at the hold point while held
+            }
+            else if (looping && mode == 2.0)
+            {
+                f32 was = x;
+                x = x + step;
+                if (was <= to && x >= to)
+                {
+                    f32 over = x - from;     // Looping: from the loop end back to its start
+                    x = from + (over - length * floor(over / length));
+                }
+            }
+            else if (looping && dir > 0.0)
+            {
+                f32 was = x;
+                x = x + step;
+                if (was <= to && x >= to)
+                {
+                    f32 span = 2.0 * length; // Ping Pong: turns at the loop end
+                    f32 c = x - to;
+                    c = c - span * floor(c / span);
+                    if (c < length)
+                    {
+                        x = to - c;
+                        dir = -1.0;
+                    }
+                    else
+                    {
+                        x = from + (c - length);
+                    }
+                }
+            }
+            else if (looping)
+            {
+                x = x - step;
+                if (x <= from)
+                {
+                    f32 span = 2.0 * length; // Ping Pong: turns at the loop start
+                    f32 c = from - x;
+                    c = c - span * floor(c / span);
+                    if (c < length)
+                    {
+                        x = from + c;
+                        dir = 1.0;
+                    }
+                    else
+                    {
+                        x = to - (c - length);
+                    }
+                }
+            }
+            else
+            {
+                x = fmin(x + step, 1.0);     // plays thru: forward to the end
+                dir = 1.0;
+            }
+            x = fmin(1.0, fmax(0.0, x));
+        }
+
+        // Skew's anchors: the hold point (Hold), the loop markers (Looping, Ping Pong).
+        f32 anchor_a = -1.0;
+        f32 anchor_b = -1.0;
+        f32 anchor_h = -1.0;
+        if (mode == 1.0)
+        {
+            anchor_h = hold;
+        }
+        if (mode >= 2.0 && length > 0.0001)
+        {
+            anchor_a = from;
+            anchor_b = to;
+        }
+
+        f32 r = x;
+        if (lookup_on)
+        {
+            r = ramp;
+            if (loop_lookup && skew_on)
+            {
+                r = skewed(r, from, to, -1.0, amt1, amt2, amt3, amt4);   // LFO Sync: x runs inside the loop
+            }
+            else if (skew_on)
+            {
+                r = skewed(r, anchor_a, anchor_b, anchor_h, amt1, amt2, amt3, amt4);   // Scan: the knob's x
+            }
+        }
+        else if (skew_on)
+        {
+            r = skewed(r, anchor_a, anchor_b, anchor_h, amt1, amt2, amt3, amt4);
+        }
+
+        dot_x = r;
+        mirror_x = 1.0 - r;
+        pick = 0.0;
+        if (lookup_on || skew_on)
+        {
+            pick = 1.0;
+        }
+
+        prev_pos = pos;
+        prev_ramp = ramp;
+    }
+}
