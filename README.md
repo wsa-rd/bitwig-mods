@@ -17,13 +17,14 @@ Each product has its own folder with everything in it: the files to install, a g
 
 ## Install
 
-**Patchbay Launcher:** Sources > Mods > + Add, type `wsa-rd/bitwig-mods` and click Check. The mods show in the
-Mods tab, the devices in the Devices tab. Install both parts of a device that needs a mod, then restart Bitwig.
+**Patchbay Launcher:**
+Adding Sources: On both sections "Sources > Mods" and "Sources -> Devices" add `wsa-rd/bitwig-mods`
+That all functionalities work, Shape needs to be activated in both sections "Mods->Devices" and "Devices->Modulator" in Patchbay Launcher.
 
 
 ## Compatibility
 
-Tested with Bitwig Studio 6.1.7 on Windows (x64) with Patchbay 0.36.0-dev.17. Other Bitwig versions may work
+Tested with Bitwig Studio 6.1.7 on Windows (x64) and Bitwig Studio 6.1.10 on Linux with Patchbay 0.36.0-dev.17. Other Bitwig versions may work
 (Patchbay translates mods between Bitwig builds) but are not tested yet.
 
 ## License
