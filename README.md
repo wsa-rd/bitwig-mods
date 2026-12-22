@@ -1,7 +1,6 @@
 ## Bitwig - Mods
 
-Devices and mods for Bitwig Studio, loaded through [Patchbay](https://github.com/shaboogen-dev/Patchbay).
-Each product has its own folder with everything in it: the files to install, a guide and the source.
+Devices and mods for Bitwig Studio, loaded through [Patchbay](https://github.com/shaboogen-dev/Patchbay) and [Patchbay-launcher](https://github.com/arius77R/patchbay-launcher)
 
 ## Devices
 
@@ -13,12 +12,13 @@ Each product has its own folder with everything in it: the files to install, a g
 
 | Mod | Version | Download |
 | --- | --- | --- |
-| Devices: Shape (companion of the Shape device) | 0.1.0 | [`shape-0.1.0.zip`](https://github.com/wsa-rd/bitwig-mods/releases/download/shape-v0.1.0/shape-0.1.0.zip) |
+| Modulator: Shape | 0.1.0 | [`shape-0.1.0.zip`](https://github.com/wsa-rd/bitwig-mods/releases/download/shape-v0.1.0/shape-0.1.0.zip) |
 
 ## Install
 
 **Patchbay Launcher:**
 Adding Sources: On both sections "Sources > Mods" and "Sources -> Devices" add `wsa-rd/bitwig-mods`
+
 That all functionalities work, Shape needs to be activated in both sections "Mods->Devices" and "Devices->Modulator" in Patchbay Launcher.
 
 
