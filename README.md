@@ -3,6 +3,12 @@
 Devices and mods for Bitwig Studio, loaded through [Patchbay](https://github.com/shaboogen-dev/Patchbay) and
 [Patchbay-launcher](https://github.com/arius77R/patchbay-launcher).
 
+<!-- Patchbay Launcher reads the device info (Devices > Modulator) from this table. Keep one row per device.
+| Device | Type | What it does |
+| --- | --- | --- |
+| [Shape](shape/Shape.bwmodulator) | Modulator | Draw a curve and use it as a modulator. Start it from notes on any track, run it as an LFO, fire it with a button or scan through it. Four mod knobs reshape it while it plays: morph points to new places, fold, invert, step, delay, skew, reverse or smooth it. Needs the mod "Devices: Shape". |
+-->
+
 ## [Shape](shape/README.md)
 
 A curve modulator built on Bitwig's own curve editor. Start the curve from notes on any track, an LFO, a trigger
@@ -19,7 +25,7 @@ Shape has two parts, a device and a mod, and needs both to work fully. In Patchb
 2. Activate Shape under **Mods > Devices** and again under **Devices > Modulator**.
 
 Direct downloads: [device (`Shape.bwmodulator`)](shape/Shape.bwmodulator) ·
-[mod (`shape-0.1.0.zip`)](https://github.com/wsa-rd/bitwig-mods/releases/download/shape-v0.1.0/shape-0.1.0.zip)
+[mod (`shape-0.1.1.zip`)](https://github.com/wsa-rd/bitwig-mods/releases/download/shape-v0.1.1/shape-0.1.1.zip)
 
 ### Compatibility
 

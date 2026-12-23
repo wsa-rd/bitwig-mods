@@ -4,9 +4,9 @@
     "id": "shape",
     "name": "Devices: Shape",
     "area": "Devices",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "author": "wsa-rd",
-    "description": "Companion mod for the Shape modulator (install both). Turns the selector on top into the Trigger selector (Note > sources, LFO with Transport Sync, Trigger with a Fire button, Scan) and drives the four mod knobs M1-M4: Morph (drag points and segments to targets in a modulate mode, Esc leaves, Delete removes a target), and the curve effects Fold, Invert, Steps, Delay, Early, Late, Reverse, plus Phase and Smooth. Draws the curve as it sounds and keeps the device in step (curve copies, loop markers, play mode, Per-voice).",
+    "description": "Reshape the curve: morph its points to new places, fold, invert, step, delay, skew, reverse or smooth it with four mod knobs. Start it from notes on any track, run it as an LFO, fire it with a button or scan through it. Needs both the Shape device and this mod.",
     "documentation": "readme"
   },
   "built_against": {
