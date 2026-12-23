@@ -1,31 +1,36 @@
 ## Bitwig - Mods
 
-Devices and mods for Bitwig Studio, loaded through [Patchbay](https://github.com/shaboogen-dev/Patchbay) and [Patchbay-launcher](https://github.com/arius77R/patchbay-launcher)
+Devices and mods for Bitwig Studio, loaded through [Patchbay](https://github.com/shaboogen-dev/Patchbay) and
+[Patchbay-launcher](https://github.com/arius77R/patchbay-launcher).
 
-## Devices
+## [Shape](shape/README.md)
 
-| Device | Type | What it does |
-| --- | --- | --- |
-| [Shape](shape/Shape.bwmodulator) | Modulator | Curve envelope on Bitwig's own curve editor with a Trigger selector (notes from any track, LFO, Trigger, Scan) and four mod knobs with different modes (example. Morph, Fold, Invert, Steps) to manipulate the shape of the curve. Needs the mod "Devices: Shape". [Guide](shape/README.md) |
+A curve modulator built on Bitwig's own curve editor. Start the curve from notes on any track, an LFO, a trigger
+button, or scan through it by hand. Four mod knobs change the curve while it plays, with modes such as Morph, Fold,
+Invert and Steps.
 
-## Mods
+<img src="shape/shape.gif" width="320" alt="Turning a Shape mod knob moves a point of the curve">
 
-| Mod | Version | Download |
-| --- | --- | --- |
-| Modulator: Shape | 0.1.0 | [`shape-0.1.0.zip`](https://github.com/wsa-rd/bitwig-mods/releases/download/shape-v0.1.0/shape-0.1.0.zip) |
+### Install
 
-## Install
+Shape has two parts, a device and a mod, and needs both to work fully. In Patchbay Launcher:
 
-**Patchbay Launcher:**
-Adding Sources: On both sections "Sources > Mods" and "Sources -> Devices" add `wsa-rd/bitwig-mods`
+1. Add `wsa-rd/bitwig-mods` under **Sources > Mods** and again under **Sources > Devices**.
+2. Activate Shape under **Mods > Devices** and again under **Devices > Modulator**.
 
-That all functionalities work, Shape needs to be activated in both sections "Mods->Devices" and "Devices->Modulator" in Patchbay Launcher.
+Direct downloads: [device (`Shape.bwmodulator`)](shape/Shape.bwmodulator) ·
+[mod (`shape-0.1.0.zip`)](https://github.com/wsa-rd/bitwig-mods/releases/download/shape-v0.1.0/shape-0.1.0.zip)
 
+### Compatibility
 
-## Compatibility
+Tested with Patchbay 0.36.0-dev.17 on:
 
-Tested with Bitwig Studio 6.1.7 on Windows (x64) and Bitwig Studio 6.1.10 on Linux with Patchbay 0.36.0-dev.17. Other Bitwig versions may work
-(Patchbay translates mods between Bitwig builds) but are not tested yet.
+- Bitwig Studio 6.1.7, Windows (x64)
+- Bitwig Studio 6.1.10, Linux
+
+Other Bitwig versions may work (Patchbay translates mods between Bitwig builds) but are not tested yet.
+
+---
 
 ## License
 

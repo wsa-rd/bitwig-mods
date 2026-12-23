@@ -1,127 +1,212 @@
 # Shape
 
-A curve modulator for Bitwig Studio on Bitwig's own curve editor (the one Segments uses), with one Trigger
-selector (notes from any track, an LFO with Transport Sync, a Fire button, Scan) and four mod knobs M1-M4.
+A curve modulator for Bitwig Studio, built on Bitwig's own curve editor (the one Segments uses). Draw a curve, choose
+what starts it, and use up to four mod knobs to change it while it plays.
 
-Shape has two parts, both in [wsa-rd/bitwig-mods](https://github.com/wsa-rd/bitwig-mods): the device
-`Shape.bwmodulator` and the companion Patchbay mod `shape` (listed as "Devices: Shape"). Install both
-([how](https://github.com/wsa-rd/bitwig-mods#install)). Without the mod the device only plays from
-notes, and Morph and the curve drawing are missing.
+<img src="shape.gif" width="320" alt="Turning a mod knob moves a point of the curve">
 
-Tested with Bitwig Studio 6.1.7 on Windows (x64) with Patchbay 0.36.0-dev.17.
+Shape has two parts, the device `Shape.bwmodulator` and the Patchbay mod "Devices: Shape".
+[Install both](https://github.com/wsa-rd/bitwig-mods#install).
 
-## Mod knobs M1-M4
+**On this page:** [Trigger](#trigger) · [Mod knobs](#mod-knobs) · [Timing](#timing) ·
+[Technical notes](#technical-notes)
 
-Up to 4 mods (M1..M4) per Shape device, one per knob under the
-editor, each in its own colour (M1 red, M2 blue, M3 white, M4 purple: Bitwig's Freq Split colours, white for its
-yellow, which the curve already is). The selector under each knob says what that knob does: **Off**, **Morph**,
-**Fold**, **Invert**, **Steps**, **Delay**, **Early**, **Late**, **Reverse**, **Phase**, **Smooth**. No right-click menus, no MOD
-button: the selectors are the one way in.
+## Trigger
 
-**Morph** (change the curve's shape: up to 4 targets per knob, points or segments):
+The selector at the top of the device sets what starts the curve.
 
-1. Pick **Morph** under a knob, e.g. M1. The editor goes into **modulate mode**, like Bitwig's mapping mode: a
-   frame in M1's colour, the curve as it sounds now (the curve as drawn stays faint behind it), and a hollow ring
-   in M1's colour on every point and every segment middle M1 can take. M1's targets show as handles: a faint
-   point with M1's dot in it (a segment target: M1's dot where its middle goes), a dashed line from the point.
-2. Drag a point: it becomes one of M1's targets and goes where you drag it. While the mouse is held the curve
-   shows M1 at 100 % (the shape you are setting); let go and it snaps back to the shape as it sounds now, the
-   target stays as a handle to drag again.
-   Sideways it catches at the other points' places and at its own; keep dragging and it goes past. When it plays
-   it never passes a neighbour: a point that does not move is a wall, points moving into each other stop together,
-   a fast one that catches a slower one stays with it. A grey dotted line marks where a point will stop.
-3. Drag a segment middle (or **Alt+drag** the segment, as in Bitwig): a segment target, the bend follows the mouse.
-4. Click a target and press **Delete** (or Backspace): that target goes; the real point stays. Dragging a point
-   back onto its own place does the same. With 4 targets the rings go; a 5th drag does nothing.
-5. **Esc** leaves modulate mode. Picking **Morph** again on a Morph knob goes back in; picking it on another knob
-   switches to that one. A knob left with no targets goes back to Off.
+| Trigger | What it does |
+| --- | --- |
+| **Note** | Notes start the curve. The submenu is Bitwig's own list: Device Notes, note inputs, or the notes of any track. |
+| **LFO** | The curve loops on its own, between the loop markers. The play-triangle button beside the selector (**Transport Sync**) locks it to the song position. |
+| **Trigger** | The **Fire** button beside the selector plays the curve once. Click it, or map a modulator onto it: it fires when the modulation rises past 50 %. |
+| **Scan** | The **Scan** knob, in the Rate knob's place, is the position on the curve. Modulate it to scan through. |
 
-In the normal view the curve is drawn as it sounds: map any modulator to the knob or to a coloured dot, and the
-yellow points move with their coloured dots in them, where they really are stays as a faint shadow. Dots of
-several knobs on one point are drawn as one dot split in their colours. Dragging a dot up / down sets its knob
-(in a modulator's mapping mode: the modulation amount). Several knobs on one point or segment add up.
+The selector shows the note source ("Device" for Device Notes) or the Trigger's name. Picking a note source switches
+back to Note.
 
-**Off** removes all of a knob's targets (the knob back to 0). Every drag is one undo step, so are a pick and a
-Delete.
+## Mod knobs
 
-The targets follow their points: insert or delete other points and each target stays on its point; delete a
-modulated point and its targets go (a knob left with none goes to Off). Load another curve and the targets stay on
-the same point numbers with the same moves; a target whose point the new curve does not have goes.
+There are four knobs under the editor, M1 to M4, each in its own colour: M1 red, M2 blue, M3 white, M4 purple. The
+selector under a knob sets what it does. You can turn the knobs by hand or modulate them.
 
-The engine holds up to 16 targets, but each crowded stretch of the curve (the points that move together, their
-neighbours) holds at most 8 targets and 9 points, and all of them together must fit into the engine's three parts. A target that would not fit is
-refused while you draw it (the drag does nothing; BitwigStudio.log says why).
+| Mod | What the knob does |
+| --- | --- |
+| **Off** | Nothing |
+| [**Morph**](#morph) | Moves points and bends segments towards targets you set |
+| [**Fold**](#fold) | Grows the curve and folds it back at the edges |
+| [**Invert**](#invert) | Fades the curve to upside down |
+| [**Steps**](#steps) | Snaps the heights to steps |
+| [**Delay**](#delay) | Waits before the curve starts |
+| [**Early** / **Late**](#early-and-late) | Shifts the points earlier or later |
+| [**Reverse**](#reverse) | Flips the curve left to right |
+| [**Phase**](#phase) | Sets where the curve starts |
+| [**Smooth**](#smooth) | Smooths the output |
 
-Removing a target leaves a modulator mapped to its knob mapped. The curve and its presets stay Bitwig's; the
-targets are saved with the device (parameters M1_* .. M4_*, M<n>T<j>_*, MP*_*), never in the curve.
+Several mods apply in slot order, M1 first, after Morph. The editor draws the curve with Morph and the effects as it
+sounds now; the timing mods (Delay, Early, Late) leave the line as drawn.
 
-## Curve effects
+### Morph
 
-**Fold**, **Invert**, **Steps**, **Delay**, **Early**, **Late** and **Reverse** under a knob: the knob changes the
-whole curve, as far as it is
-turned (0 % = the curve as drawn). The effects work without the mod too (the device reads the selector); the mod
-draws them.
+Each knob can move up to 4 targets, which are points or segments.
 
-- **Fold**: the curve grows up to 4 x (from the bottom; with Bipolar on, from the middle) and folds back down at
-  the top (and up at the bottom).
-- **Invert**: fades the curve to upside down; at 50 % it is flat in the middle.
-- **Steps**: the heights snap to steps: 32 just above 0 %, 8 at 50 %, 2 at 100 % (with Bipolar on the middle is
-  always a step).
-- **Delay**: time added before the first point. After each start (a note) the curve
-  waits on its start for the knob's time, then plays as drawn: 100 % = one curve length (what Rate sets; in
-  tempo with Sync). The white dot waits on the first point (with Phase: where Phase starts it). Turning the
-  knob while it waits lengthens or shortens the wait; once the curve plays, the knob does nothing until the next
-  start. Two Delay slots add up. The line in the editor stays as drawn. LFO and Scan have no start: no Delay
-  there.
-- **Early** / **Late** (skew): the points come earlier (the curve starts fast, ends slow) or later (starts slow,
-  ends fast). The start, the end, the hold point (Hold) and the loop markers (Looping, Ping Pong; the loop in
-  the LFO) stay put: each stretch between them is bent on its own, so the sustain level and the loop's joins don't
-  change. 100 %: a quarter of a stretch's time covers about 68 % of it. The line stays as drawn; the white dot
-  shows it: it speeds up and slows down along the line. Several slots apply in slot order.
-- **Reverse**: flips the curve left to right, faded in by the knob: 100 % = the curve's mirror image, 50 % = the
-  curve and its mirror mixed (a symmetric curve), in between a fade (like Invert, sideways). The Morph
-  targets flip with it. The line is drawn flipped and the dot still runs left to right; the loop and hold
-  markers stay where they are (the dot keeps to them), and so do Bitwig's point handles (they are no longer on
-  the line). Two Reverse slots at 100 % flip back.
+1. **Pick Morph** under a knob, e.g. M1. The editor goes into **modulate mode**, with a frame in M1's colour. A hollow
+   ring marks every point and segment middle M1 can take. The curve shows as it sounds now, with the drawn curve
+   faint behind it.
+2. **Drag a point** to where it should go at 100 %. While you hold the mouse, the curve shows M1 at 100 %. When you
+   let go, it returns to how it sounds now, and the target stays as a handle you can drag again.
+3. **Drag a segment middle** (or **Alt+drag** the segment, as in Bitwig) to bend it.
+4. **Remove a target** by clicking it and pressing **Delete** or Backspace, or by dragging a point back onto its own
+   place. The real point stays.
+5. **Press Esc** to leave modulate mode. Pick **Morph** again to go back in, or pick it on another knob to switch to
+   that one.
 
-Two more choices are settings rather than effects:
+Good to know:
 
-- **Phase**: where the curve starts (Note and Trigger: the curve starts this far in after each start; LFO: the LFO
-  is shifted by it, with Transport Sync against the song position). 0 .. 100 % of the curve (of the loop in the LFO
-  modes). Two Phase slots add up (past 100 % it goes round). Nothing in Scan (the Scan knob is the place there).
-- **Smooth**: smooths the output, like Segments' smoothing: fully left 0.01 ms (none), 12 o'clock 10 ms, fully
-  right 10 s. Two Smooth slots: the longer counts. No Smooth slot: no smoothing (the default).
+- **Coloured dots:** in the normal view, the points move with their coloured dots in them, and a faint shadow shows
+  where they really are. Drag a dot up or down to set its knob, or, in a modulator's mapping mode, the modulation
+  amount. You can also map a modulator to a dot.
+- **Several knobs on one point or segment** add up. Their dots are drawn as one dot split in their colours.
+- **Sideways drags** catch at the other points' places and at the point's own. Keep dragging to go past.
+- **Points never pass each other** when the curve plays. A point that does not move is a wall, points moving into each
+  other stop together, and a fast one that catches a slower one stays with it. A grey dotted line marks where a point
+  will stop.
+- **With 4 targets** on a knob the rings go, and a 5th drag does nothing.
+- **Off** removes all of a knob's targets and sets the knob back to 0. A knob left with no targets goes to Off.
+- **Picking another mod** for a Morph knob also removes its targets, but the knob keeps its value.
 
-With an Early or Late slot (at any amount) the curve's value comes from the curve's copy the mod keeps (the
-same one the LFO and Scan read), at the place Shape's own player model gives, not from Bitwig's player.
-Reverse reads the mirror from a second copy.
+### Fold
 
-Picking an effect for a knob that had Morph targets removes them (Undo brings them back); the knob keeps
-its value, and a modulator mapped to it stays mapped. Several effects apply in slot order, M1 first, after
-Morph. The curve is drawn with the effects (as they sound now).
+The curve grows up to 4 x from the bottom and folds back down at the top. With Bipolar on it grows from the middle
+and folds at the bottom too.
 
-## Trigger modes
+### Invert
 
-The mod makes the selector at the top of the device the **Trigger** selector too. Its menu: **Note >** (a submenu
-with Bitwig's own list: Device Notes, note inputs, tracks), **LFO**, **Trigger** and **Scan**. It shows the note
-source ("Device" for Device Notes) or the Trigger's name. Picking a note source switches back to Note (one undo
-step). Without the mod the selector only offers the note sources.
+Fades the curve to upside down. At 50 % it is flat in the middle.
 
-- **Note**: notes start the curve (Device Notes, or the notes of the chosen track / input).
-- **LFO**: the curve loops on its own, between the loop markers. The play-triangle button beside the selector
-  (**Transport Sync**) locks it to the song position.
-- **Trigger**: the **Fire** button beside the selector plays the curve once: click it or map a modulator onto it
-  (it fires when the modulation rises past 50 %). One-shot only: the mod sets One-shot and the play-mode buttons
-  are hidden.
-- **Scan**: the **Scan** knob (in the Rate knob's place) is the place on the curve: modulate it to scan through.
+### Steps
 
-The mod also keeps the device in step:
+Snaps the heights to steps: 32 just above 0 %, 8 at 50 %, 2 at 100 %. With Bipolar on, the middle is always a step.
 
-- **Per-voice**: LFO, Trigger and a chosen note source run once for the whole device, so the mod turns Bitwig's
-  Per-voice off for them and back on with Note + Device Notes (same undo step). Scan leaves it as it is.
-- **Curve copies**: the LFO, Scan, Early / Late and Reverse read hidden copies of the curve. The mod copies the
-  curve into them whenever it changes (points, a loaded curve). Without the mod they read the default curve.
-- **Loop markers and play mode**: the LFO loops between the curve's loop markers; the mod tells the device where
-  they are, the play mode and the hold point (the white dot follows them). Switching to **LFO** while One-shot or
-  Hold is on sets **Loop**.
-- **Bipolar**: with Bipolar on, the editor fills the curve from the middle like Bitwig's own bipolar curves.
+### Delay
+
+After each start, the curve waits on its start for the knob's time, then plays as drawn. 100 % = one curve length
+(what Rate sets, in tempo with Sync).
+
+- The white dot waits on the first point, or where Phase starts it.
+- Turning the knob while it waits changes the wait. Once the curve plays, the knob does nothing until the next start.
+- Two Delay slots add up.
+- LFO and Scan have no start, so Delay does nothing there.
+
+### Early and Late
+
+**Early** makes the curve start fast and end slow, **Late** start slow and end fast. At 100 %, Early covers about 68 %
+of a stretch in a quarter of its time.
+
+- The start, the end, the hold point (Hold) and the loop markers (Looping, Ping Pong, LFO) stay put. Each stretch
+  between them is bent on its own, so the sustain level and the loop's joins don't change.
+- The line stays as drawn. The white dot shows the effect by speeding up and slowing down.
+- Several slots apply in slot order.
+
+### Reverse
+
+Fades the curve into its mirror image, left to right. At 100 % it is fully mirrored, at 50 % the curve and its mirror
+are mixed equally, which gives a symmetric curve.
+
+- Morph targets flip with it.
+- The line is drawn flipped, and the dot still runs left to right.
+- The loop and hold markers and Bitwig's point handles stay where they are, so the handles are no longer on the line.
+- Two Reverse slots at 100 % flip back.
+
+### Phase
+
+Sets where the curve starts, from 0 to 100 % of the curve (of the loop in LFO).
+
+- **Note and Trigger:** the curve starts this far in after each start.
+- **LFO:** the LFO is shifted by it, with Transport Sync against the song position.
+- **Scan:** no effect, as the Scan knob sets the place.
+- Two Phase slots add up, and past 100 % it goes round.
+
+### Smooth
+
+Smooths the output, like Segments' smoothing: fully left 0.01 ms (none), 12 o'clock 10 ms, fully right 10 s. With two
+Smooth slots the longer one counts. Without a Smooth slot there is no smoothing.
+
+## Timing
+
+The **Rate** knob sets how long the curve takes; turning it right is always faster. The two selectors beside it set the
+unit and how the knob moves. Scan has no timing, so these controls are hidden there.
+
+### Timebase (left of Rate)
+
+| Timebase | Rate sets |
+| --- | --- |
+| **Sync** (default) | A length that follows the song tempo |
+| **sec** | A length in seconds |
+| **Hz** | A frequency |
+
+Sync follows the *tempo*. To lock an LFO to the song *position* as well, turn on **Transport Sync**.
+
+### Rate Steps (right of Rate)
+
+| Rate Steps | How the knob moves | Available with |
+| --- | --- | --- |
+| **Off** | Smoothly. Rate is a speed: in Sync, 1.00 = 1 bar and 2.00 = half a bar. In Hz it is the frequency. | Sync, sec, Hz |
+| **Grid** | Through note lengths | Sync (default) |
+| **Step** | In even steps | Sync, sec (default), Hz (default) |
+
+The settings for Grid and Step are in the Inspector:
+
+- **Grid:** choose the note families (Straight, Dotted, Triplet, Quintuplet, Septuplet) and the range. The longest
+  length can be 1 to 16 bars (default 4 bars), the shortest 1/64 to 1/4 (default 1/64).
+- **Step:** choose the step size and the range. Each timebase keeps its own settings:
+
+| Timebase | Default step | Default range | Limits |
+| --- | --- | --- | --- |
+| **Sync** | 0.5 bars | 0.5 to 4 bars | 0.01 to 64 bars |
+| **sec** | 0.5 s | 0.5 to 4 s | 0.01 to 600 s |
+| **Hz** | 0.5 Hz | 0.5 to 8 Hz | 0.01 to 50000 Hz |
+
+### Play modes
+
+The buttons under the editor are Bitwig's play modes: **One-shot**, **Hold**, **Looping** and **Ping Pong**.
+
+| Trigger | Play modes |
+| --- | --- |
+| **Note** | All four |
+| **LFO** | Looping and Ping Pong |
+| **Trigger** | One-shot only (buttons hidden) |
+| **Scan** | None (buttons hidden) |
+
+[Delay](#delay), [Early and Late](#early-and-late) and [Phase](#phase) also change the timing, from a mod knob.
+
+## Technical notes
+
+### Compatibility
+
+Tested with Patchbay 0.36.0-dev.17 on Bitwig Studio 6.1.7 (Windows x64) and Bitwig Studio 6.1.10 (Linux).
+
+### Without the mod
+
+The device only plays from notes, and the Trigger selector only offers the note sources. Morph and the curve drawing
+are missing. The curve effects still work, but are not drawn, and Early, Late and Reverse use the default curve instead
+of yours.
+
+### Per-voice
+
+LFO, Trigger and a chosen note source run once for the whole device. The mod turns Bitwig's Per-voice off for them, and
+back on with Note + Device Notes (same undo step). Scan leaves it as it is.
+
+### Bipolar
+
+With Bipolar on, the editor fills the curve from the middle, like Bitwig's own bipolar curves.
+
+### Morph targets
+
+- **Editing the curve:** targets stay on their points when you insert or delete others. Delete a point and its targets
+  go too.
+- **Loading another curve:** targets stay on the same point numbers. Targets without a matching point are removed.
+- **Limits:** up to 16 targets in total, and fewer where many points move close together. A target that would not fit
+  is refused while you draw it.
+- **Saving, undo and mappings:** targets are saved with the device, not in the curve. Every change can be undone, and
+  mapped modulators stay mapped.
